@@ -123,8 +123,15 @@ def make_model(model_id: str, *, use_gateway: bool | None = None, **kwargs: Unpa
     if model_id.startswith("openai:"):
         # Direct-provider default: Responses API over the OpenAI websocket base.
         # Gateway routing overrides this below (an HTTP(S) proxy can't carry wss).
-        model_kwargs["base_url"] = OPENAI_RESPONSES_WS_BASE_URL
-        model_kwargs["use_responses_api"] = True
+        custom_base_url = os.environ.get("OPENAI_BASE_URL")
+        if custom_base_url:
+            model_kwargs["base_url"] = custom_base_url
+            model_kwargs["use_responses_api"] = (
+                os.environ.get("OPENAI_USE_RESPONSES_API", "false").lower() == "true"
+            )
+        else:
+            model_kwargs["base_url"] = OPENAI_RESPONSES_WS_BASE_URL
+            model_kwargs["use_responses_api"] = True
 
     enabled = gateway_env_default() if use_gateway is None else use_gateway
     if enabled:
