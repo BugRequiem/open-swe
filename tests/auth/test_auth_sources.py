@@ -147,6 +147,26 @@ def test_resolve_github_token_slack_no_token_falls_back_to_bot_in_bot_only_mode(
     assert (token, expires_at) == ("bot-tok", None)
 
 
+def test_bot_token_only_mode_does_not_require_langsmith_api_key(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(auth, "LANGSMITH_API_KEY", "")
+    monkeypatch.setattr(auth, "X_SERVICE_AUTH_JWT_SECRET", "")
+    monkeypatch.setattr(auth, "USER_ID_API_KEY_MAP", "")
+
+    assert auth.is_bot_token_only_mode() is True
+
+
+def test_runtime_oauth_secret_disables_bot_token_only_mode(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(auth, "LANGSMITH_API_KEY", "")
+    monkeypatch.setattr(auth, "X_SERVICE_AUTH_JWT_SECRET", "secret")
+    monkeypatch.setattr(auth, "USER_ID_API_KEY_MAP", "")
+
+    assert auth.is_bot_token_only_mode() is False
+
+
 def _linear_config(github_login: str | None = "mason-gh") -> dict:
     configurable: dict = {
         "source": "linear",

@@ -233,6 +233,12 @@ async def email_for_login(login: str | None) -> str | None:
     cached = cached_email_for_login(login)
     if cached is not None:
         return cached
+    record = await get_mapping(_norm_login(login))
+    if record:
+        _index_record(record)
+        email = _norm_email(record.get("work_email"))
+        if email:
+            return email
     await _ensure_cache_loaded()
     return cached_email_for_login(login)
 

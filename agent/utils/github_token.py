@@ -114,6 +114,12 @@ def get_github_token(run_config: Mapping[str, Any] | None = None) -> str | None:
     return token
 
 
+def get_cached_github_token_for_thread(thread_id: str | None) -> str | None:
+    """Resolve a cached GitHub token for a specific thread from process memory."""
+    token, _expires_at = _cached_token_if_fresh(thread_id)
+    return token
+
+
 async def get_github_token_from_thread(thread_id: str) -> tuple[str | None, str | None]:
     """Resolve the current process's cached GitHub token for a thread."""
     return _cached_token_if_fresh(thread_id)

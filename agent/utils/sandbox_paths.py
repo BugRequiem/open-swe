@@ -4,17 +4,20 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import posixpath
 import shlex
 from collections.abc import Iterable
+from pathlib import Path
 from typing import Any
 
 from deepagents.backends.protocol import SandboxBackendProtocol
 
+from .sandbox_shell import find_virtual_local_backend, iter_path_providers
+
 logger = logging.getLogger(__name__)
 
 _WORK_DIR_CACHE_ATTR = "_open_swe_resolved_work_dir"
-_PROVIDER_ATTR_NAMES = ("sandbox", "_sandbox")
 
 
 def resolve_repo_dir(sandbox_backend: SandboxBackendProtocol, repo_name: str) -> str:
@@ -65,6 +68,10 @@ def _iter_work_dir_candidates(
             seen.add(candidate)
             yield candidate
 
+    if _has_virtual_local_backend(sandbox_backend) and "/" not in seen:
+        seen.add("/")
+        yield "/"
+
     shell_work_dir = _resolve_shell_path(sandbox_backend, "pwd")
     if shell_work_dir and shell_work_dir not in seen:
         seen.add(shell_work_dir)
@@ -97,11 +104,7 @@ def _iter_provider_paths(
 
 
 def _iter_path_providers(sandbox_backend: SandboxBackendProtocol) -> Iterable[Any]:
-    yield sandbox_backend
-    for attr_name in _PROVIDER_ATTR_NAMES:
-        provider = getattr(sandbox_backend, attr_name, None)
-        if provider is not None:
-            yield provider
+    yield from iter_path_providers(sandbox_backend)
 
 
 def _call_path_method(provider: Any, method_name: str) -> str | None:
@@ -141,6 +144,17 @@ def _is_writable_directory(
     sandbox_backend: SandboxBackendProtocol,
     directory: str,
 ) -> bool:
+    local_backend = _find_virtual_local_backend(sandbox_backend)
+    if directory == "/" and local_backend is not None:
+        cwd = getattr(local_backend, "cwd", None)
+        if cwd is None:
+            return False
+        try:
+            path = Path(cwd)
+            return path.is_dir() and os.access(path, os.W_OK)
+        except OSError:
+            return False
+
     safe_directory = shlex.quote(directory)
     result = sandbox_backend.execute(f"test -d {safe_directory} && test -w {safe_directory}")
     return result.exit_code == 0
@@ -151,3 +165,11 @@ def _cache_work_dir(sandbox_backend: SandboxBackendProtocol, work_dir: str) -> N
         setattr(sandbox_backend, _WORK_DIR_CACHE_ATTR, work_dir)
     except Exception:
         logger.debug("Failed to cache sandbox work dir on %s", type(sandbox_backend).__name__)
+
+
+def _has_virtual_local_backend(sandbox_backend: SandboxBackendProtocol) -> bool:
+    return find_virtual_local_backend(sandbox_backend) is not None
+
+
+def _find_virtual_local_backend(sandbox_backend: SandboxBackendProtocol) -> Any | None:
+    return find_virtual_local_backend(sandbox_backend)

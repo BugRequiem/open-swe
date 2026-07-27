@@ -82,6 +82,35 @@ def test_reviewer_system_prompt_repo_not_ready_without_head_sha() -> None:
     assert "git checkout --force <head_sha>" in prompt
 
 
+def test_reviewer_system_prompt_repo_not_ready_uses_windows_commands() -> None:
+    prompt = reviewer._reviewer_system_prompt(
+        "/repo",
+        repo_owner="acme",
+        repo_name="repo",
+        pr_number=42,
+        repo_ready=False,
+        head_sha="abc123",
+        sandbox_shell="windows",
+    )
+
+    assert "git -C repo fetch origin abc123 --quiet" in prompt
+    assert "git -C repo checkout --force abc123 --quiet" in prompt
+    assert "cd /repo ||" not in prompt
+
+
+def test_reviewer_system_prompt_joins_root_work_dir_cleanly() -> None:
+    prompt = reviewer._reviewer_system_prompt(
+        "/repo",
+        repo_owner="acme",
+        repo_name="repo",
+        pr_number=42,
+        repo_ready=True,
+    )
+
+    assert "Sandbox: `/repo`" in prompt
+    assert "Sandbox: `//repo`" not in prompt
+
+
 def test_reviewer_system_prompt_includes_repo_style_section() -> None:
     prompt = reviewer._reviewer_system_prompt(
         "/workspace/repo",

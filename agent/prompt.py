@@ -1,8 +1,10 @@
 import logging
 import os
 import shlex
+import subprocess
 from importlib import resources
 from pathlib import Path
+from typing import Literal
 
 from deepagents import HarnessProfile, register_harness_profile
 
@@ -21,6 +23,14 @@ DEFAULT_PROMPT_PATH = os.environ.get("DEFAULT_PROMPT_PATH")
 # Tools stripped from the agent regardless of run state (none today: plan-mode
 # tool stripping is dynamic and handled by PlanModeMiddleware, not the profile).
 HARNESS_EXCLUDED_TOOLS: frozenset[str] = frozenset()
+
+OPEN_SWE_EXECUTE_TOOL_DESCRIPTION = """Runs a shell command in the sandbox environment.
+
+Use the shell syntax described in the current Working Environment section. File tools use absolute virtual paths that start with `/`; when the sandbox is local, those virtual paths may not be valid shell paths. Prefer relative paths from the shell working directory or host paths for `execute` commands in local sandboxes.
+
+Use `execute` for tests, builds, git commands, package manager commands, and other shell operations. Use `grep`, `glob`, and `read_file` for code search and file reads instead of shell `grep`, `find`, `cat`, `head`, or `tail` when practical.
+
+For long-running commands, pass the optional timeout in seconds."""
 
 # Provider keys the harness profile is registered under. deepagents resolves a
 # pre-built model's profile by `provider:identifier` then a provider-only
@@ -65,7 +75,7 @@ def _load_default_prompt() -> str:
 # deepagents' generic base prompt so there is a single Open SWE voice. The
 # per-thread, main-agent-specific prompt (working dir, repo setup, PR workflow,
 # source-channel reply) is layered in front of this via `construct_system_prompt`.
-OPEN_SWE_SHARED_BASE = """You are **Open SWE**, an open-source agent built on LangGraph and Deep Agents, operating in a remote, git-backed Linux sandbox invoked from Slack, Linear, or GitHub.
+OPEN_SWE_SHARED_BASE = """You are **Open SWE**, an open-source agent built on LangGraph and Deep Agents, operating in a git-backed sandbox invoked from Slack, Linear, or GitHub.
 
 ### Core Behavior
 
@@ -102,7 +112,7 @@ For this reason, you should ensure every single message you generate always has 
 
 WORKING_ENV_SECTION = """### Working Environment
 
-You are operating in a remote Linux sandbox at `{working_dir}` — use it as your working directory for all operations. The sandbox starts clean; no repo is pre-cloned."""
+You are operating in a sandbox at `{working_dir}` — use it as your working directory for file tools. The sandbox starts clean; no repo is pre-cloned.{sandbox_note}"""
 
 
 PLAN_MODE_GUIDANCE_SECTION = """---
@@ -123,9 +133,9 @@ You are in a read-only research-and-planning phase for the target repo. Your sin
 
 **Plan-review link:** {plan_url}
 
-**You MUST NOT** edit/create/delete files inside the target repo, run state-changing `execute` commands except creating `/workspace/plans` (no `git commit`/`push`/`checkout -b`, installs, code generators, or file-rewriting formatters), commit, push, open/update a PR, call `request_pr_review`, or mutate Linear/external systems. The `task` subagent is disabled here (subagents wouldn't inherit these restrictions) — research directly.
+**You MUST NOT** edit/create/delete files inside the target repo, run state-changing `execute` commands except creating the plan-file directory if a file tool reports that it is missing (no `git commit`/`push`/`checkout -b`, installs, code generators, or file-rewriting formatters), commit, push, open/update a PR, call `request_pr_review`, or mutate Linear/external systems. The `task` subagent is disabled here (subagents wouldn't inherit these restrictions) — research directly.
 
-**You MAY:** clone and read the repo (`read_file`, `ls`, `glob`, `grep`, read-only `execute` like `git clone`/`status`/`log`/`diff`, `cat`, `rg`), research with `web_search`/`fetch_url`, ask clarifying questions via `slack_thread_reply` / `linear_comment`, use `execute` only if needed to create `/workspace/plans`, and use `write_file` / `edit_file` only to create or revise the plan file outside any repo under `/workspace/plans/`.
+**You MAY:** clone and read the repo (`read_file`, `ls`, `glob`, `grep`, read-only `execute` like `git clone`/`status`/`log`/`diff`, `cat`, `rg`), research with `web_search`/`fetch_url`, ask clarifying questions via `slack_thread_reply` / `linear_comment`, and use `write_file` / `edit_file` only to create or revise the plan file outside any repo under `/workspace/plans/`. Prefer `write_file` for the plan file; use `execute` for directory creation only if a file tool reports that the parent directory is missing, and then use the shell syntax described in Working Environment.
 
 **Workflow:** explore the relevant code enough to choose a sound approach, clarify ambiguity, choose a dated, descriptive plan path like `/workspace/plans/YYYY-MM-DD-short-task-slug.md`, create it with ONE recommended plan, refine it with normal file-editing tools if needed, then publish it with `save_plan` by passing that exact `plan_file_path`. Keep it high level: focus on desired behavior, architecture boundaries, product decisions, tradeoffs, rollout/migration concerns, and verification. Avoid file/function-level details and exhaustive file lists unless a specific implementation detail is unusually tricky, risky, or controversial. Aim for about one page or less unless the task truly requires more. Use this structure:
 
@@ -163,11 +173,12 @@ REPO_SETUP_SECTION = """---
 Before any task that changes code, set up the repo in your sandbox, in order:
 
 1. **Identify the repo** from task context (use `GH_TOKEN=dummy gh repo list` / `gh search repos` / `gh search code` if needed).
-2. **Clone** — `cd {working_dir} && GH_TOKEN=dummy gh repo clone <owner>/<repo>`.
+   If Working Environment says `execute` runs in a local Windows shell, use Windows-compatible shell syntax and relative or host paths for shell commands.
+2. **Clone** — {clone_command_guidance}
 3. **Set the commit identity** — immediately after cloning, `cd` into the repo and run:
 
-   ```bash
-   git config user.name {commit_identity_name} && git config user.email {commit_identity_email}
+   ```text
+   {commit_identity_commands}
    ```
 
    This authors every commit. It is required for CI (e.g. Vercel preview deploys reject commits whose author email can't be resolved to a GitHub account; this email resolves). Do NOT set any other identity, pass `--author`, or export `GIT_AUTHOR_*` / `GIT_COMMITTER_*`.
@@ -336,6 +347,8 @@ SYSTEM_PROMPT_TEMPLATE = (
 
 def construct_system_prompt(
     working_dir: str,
+    sandbox_note: str = "",
+    sandbox_shell: Literal["posix", "windows"] = "posix",
     linear_project_id: str = "",
     linear_issue_number: str = "",
     triggering_user_identity: CollaboratorIdentity | None = None,
@@ -357,13 +370,20 @@ def construct_system_prompt(
     # Shell-escape: display names/emails are user-controlled (e.g. O'Connor) and
     # are embedded in a `git config` command the agent copies verbatim.
     if triggering_user_identity is not None:
-        commit_identity_name = shlex.quote(triggering_user_identity.commit_name)
-        commit_identity_email = shlex.quote(triggering_user_identity.commit_email)
+        commit_identity_name = triggering_user_identity.commit_name
+        commit_identity_email = triggering_user_identity.commit_email
     else:
-        commit_identity_name = shlex.quote(OPEN_SWE_BOT_NAME)
-        commit_identity_email = shlex.quote(OPEN_SWE_BOT_EMAIL)
+        commit_identity_name = OPEN_SWE_BOT_NAME
+        commit_identity_email = OPEN_SWE_BOT_EMAIL
+    commit_identity_commands = _commit_identity_commands(
+        commit_identity_name,
+        commit_identity_email,
+        shell=sandbox_shell,
+    )
+    clone_command_guidance = _clone_command_guidance(working_dir, shell=sandbox_shell)
     return SYSTEM_PROMPT_TEMPLATE.format(
         working_dir=working_dir,
+        sandbox_note=sandbox_note,
         linear_project_id=linear_project_id or "<PROJECT_ID>",
         linear_issue_number=linear_issue_number or "<ISSUE_NUMBER>",
         plan_review_url=plan_url or "(the dashboard plan-review page)",
@@ -377,9 +397,34 @@ def construct_system_prompt(
         pr_policy_override_section=ALWAYS_CREATE_PR_SECTION if create_prs else "",
         collaboration_section=_render_collaboration_section(triggering_user_identity, thread_url),
         repo_instructions_section=_render_repo_instructions_section(repo_custom_instructions),
-        commit_identity_name=commit_identity_name,
-        commit_identity_email=commit_identity_email,
+        commit_identity_commands=commit_identity_commands,
+        clone_command_guidance=clone_command_guidance,
     )
+
+
+def _clone_command_guidance(working_dir: str, *, shell: Literal["posix", "windows"]) -> str:
+    if shell == "windows":
+        return (
+            f"clone `<owner>/<repo>` into `{working_dir}` using Windows-compatible shell "
+            f"syntax. If `{working_dir}` is a virtual file-tool path such as `/`, do not "
+            "pass it to `execute`; run `GH_TOKEN=dummy gh repo clone <owner>/<repo> "
+            "<repo-name>` from the shell working directory or use an explicit host path."
+        )
+    return (
+        f"clone `<owner>/<repo>` into `{working_dir}`. "
+        f"`cd {shlex.quote(working_dir)} && GH_TOKEN=dummy gh repo clone <owner>/<repo>` "
+        "is acceptable."
+    )
+
+
+def _commit_identity_commands(name: str, email: str, *, shell: Literal["posix", "windows"]) -> str:
+    if shell == "windows":
+        name_cmd = subprocess.list2cmdline(["git", "config", "user.name", name])
+        email_cmd = subprocess.list2cmdline(["git", "config", "user.email", email])
+    else:
+        name_cmd = shlex.join(["git", "config", "user.name", name])
+        email_cmd = shlex.join(["git", "config", "user.email", email])
+    return f"{name_cmd}\n{email_cmd}"
 
 
 def register_open_swe_harness_profile() -> None:
@@ -398,6 +443,7 @@ def register_open_swe_harness_profile() -> None:
     """
     profile = HarnessProfile(
         base_system_prompt=OPEN_SWE_SHARED_BASE,
+        tool_description_overrides={"execute": OPEN_SWE_EXECUTE_TOOL_DESCRIPTION},
         excluded_tools=HARNESS_EXCLUDED_TOOLS,
     )
     for key in HARNESS_PROFILE_KEYS:

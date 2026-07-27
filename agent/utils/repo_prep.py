@@ -15,10 +15,15 @@ from __future__ import annotations
 import asyncio
 import logging
 import posixpath
-import shlex
 from collections.abc import Sequence
 
 from deepagents.backends.protocol import SandboxBackendProtocol
+
+from .sandbox_shell import (
+    can_rewrite_dummy_github_token,
+    shell_join,
+    to_shell_path,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -29,48 +34,65 @@ DEFAULT_SKILL_DIRS = (".agents/skills", ".claude/skills")
 TRUSTED_SKILLS_DIRNAME = ".review-skills"
 
 
-def _prep_command(
-    work_dir: str,
-    repo_owner: str,
-    repo_name: str,
-    head_sha: str,
-    pr_number: int | None,
-    base_sha: str,
-) -> str:
-    repo_dir = posixpath.join(work_dir, repo_name)
-    q_work_dir = shlex.quote(work_dir)
-    q_repo_dir = shlex.quote(repo_dir)
-    q_full_name = shlex.quote(f"{repo_owner}/{repo_name}")
-    q_repo_name = shlex.quote(repo_name)
-    q_head = shlex.quote(head_sha) if head_sha else ""
+async def _execute(
+    sandbox_backend: SandboxBackendProtocol,
+    args: list[str],
+    *,
+    timeout: int | None = None,
+) -> tuple[bool, str]:
+    from .sandbox_shell import sandbox_shell
 
-    lines = [
-        "set -e",
-        f"if [ -d {q_repo_dir}/.git ]; then",
-        # Tolerate fetch-all failures: the targeted head/base fetches below
-        # are what the checkout actually needs.
-        f"  cd {q_repo_dir} && {{ GH_TOKEN=dummy git fetch --all --quiet || true; }}",
-        "else",
-        f"  cd {q_work_dir} && GH_TOKEN=dummy gh repo clone {q_full_name} && cd {q_repo_name}",
-        "fi",
-    ]
-    if base_sha:
-        q_base = shlex.quote(base_sha)
-        lines.append(f"GH_TOKEN=dummy git fetch origin {q_base} --quiet 2>/dev/null || true")
-    if q_head:
-        # Direct sha fetch covers same-repo PRs; the pull ref covers fork PRs
-        # whose head commit is not reachable from origin's branches.
-        lines.append(f"GH_TOKEN=dummy git fetch origin {q_head} --quiet 2>/dev/null || true")
-        if pr_number is not None:
-            pull_ref = shlex.quote(f"refs/pull/{pr_number}/head")
-            lines.append(f"GH_TOKEN=dummy git fetch origin {pull_ref} --quiet 2>/dev/null || true")
-        # --force: a reused sandbox can have a dirty worktree from a previous
-        # run, which would otherwise block the checkout and silently leave the
-        # tree at the old head. Strict on purpose: a failed checkout must fail
-        # the prep so callers know the tree is NOT at the PR head.
-        lines.append(f"git checkout --force {q_head} --quiet")
-        lines.append(f'[ "$(git rev-parse HEAD)" = {q_head} ]')
-    return "\n".join(lines)
+    command = shell_join(args, shell=sandbox_shell(sandbox_backend))
+    result = await asyncio.to_thread(sandbox_backend.execute, command, timeout=timeout)
+    output = getattr(result, "output", "") or ""
+    exit_code = getattr(result, "exit_code", None)
+    return exit_code in (0, None), output
+
+
+async def _execute_with_dummy_github_token(
+    sandbox_backend: SandboxBackendProtocol,
+    args: list[str],
+    *,
+    timeout: int | None = None,
+) -> tuple[bool, str]:
+    from .sandbox_shell import sandbox_shell
+
+    command = shell_join(args, shell=sandbox_shell(sandbox_backend))
+    if can_rewrite_dummy_github_token(sandbox_backend):
+        command = f"GH_TOKEN=dummy {command}"
+        result = await asyncio.to_thread(sandbox_backend.execute, command, timeout=timeout)
+        output = getattr(result, "output", "") or ""
+        exit_code = getattr(result, "exit_code", None)
+        return exit_code in (0, None), output
+
+    result = await asyncio.to_thread(sandbox_backend.execute, command, timeout=timeout)
+    output = getattr(result, "output", "") or ""
+    exit_code = getattr(result, "exit_code", None)
+    return exit_code in (0, None), output
+
+
+async def _git(
+    sandbox_backend: SandboxBackendProtocol,
+    repo_dir: str,
+    args: list[str],
+    *,
+    timeout: int | None = None,
+) -> tuple[bool, str]:
+    return await _execute(sandbox_backend, ["git", "-C", repo_dir, *args], timeout=timeout)
+
+
+async def _git_with_dummy_github_token(
+    sandbox_backend: SandboxBackendProtocol,
+    repo_dir: str,
+    args: list[str],
+    *,
+    timeout: int | None = None,
+) -> tuple[bool, str]:
+    return await _execute_with_dummy_github_token(
+        sandbox_backend,
+        ["git", "-C", repo_dir, *args],
+        timeout=timeout,
+    )
 
 
 async def prepare_review_repo(
@@ -91,24 +113,75 @@ async def prepare_review_repo(
     if not repo_owner or not repo_name:
         return False
 
-    command = _prep_command(work_dir, repo_owner, repo_name, head_sha, pr_number, base_sha)
     try:
-        result = await asyncio.to_thread(
-            sandbox_backend.execute, command, timeout=CLONE_TIMEOUT_SECONDS
-        )
+        repo_dir = to_shell_path(sandbox_backend, posixpath.join(work_dir, repo_name))
+        ok, _ = await _git(sandbox_backend, repo_dir, ["rev-parse", "--git-dir"], timeout=30)
+        if ok:
+            await _git_with_dummy_github_token(
+                sandbox_backend, repo_dir, ["fetch", "--all", "--quiet"], timeout=120
+            )
+        else:
+            ok, output = await _execute_with_dummy_github_token(
+                sandbox_backend,
+                ["gh", "repo", "clone", f"{repo_owner}/{repo_name}", repo_dir],
+                timeout=CLONE_TIMEOUT_SECONDS,
+            )
+            if not ok:
+                logger.warning(
+                    "Review repo clone for %s/%s failed: %s",
+                    repo_owner,
+                    repo_name,
+                    output,
+                )
+                return False
+
+        if base_sha:
+            await _git_with_dummy_github_token(
+                sandbox_backend,
+                repo_dir,
+                ["fetch", "origin", base_sha, "--quiet"],
+                timeout=120,
+            )
+        if head_sha:
+            fetch_ok, _ = await _git_with_dummy_github_token(
+                sandbox_backend,
+                repo_dir,
+                ["fetch", "origin", head_sha, "--quiet"],
+                timeout=120,
+            )
+            if not fetch_ok and pr_number is not None:
+                await _git_with_dummy_github_token(
+                    sandbox_backend,
+                    repo_dir,
+                    ["fetch", "origin", f"refs/pull/{pr_number}/head", "--quiet"],
+                    timeout=120,
+                )
+            ok, output = await _git(
+                sandbox_backend,
+                repo_dir,
+                ["checkout", "--force", head_sha, "--quiet"],
+                timeout=60,
+            )
+            if not ok:
+                logger.warning(
+                    "Review repo checkout for %s/%s failed: %s",
+                    repo_owner,
+                    repo_name,
+                    output,
+                )
+                return False
+            ok, output = await _git(sandbox_backend, repo_dir, ["rev-parse", "HEAD"], timeout=30)
+            if not ok or output.strip().splitlines()[0:1] != [head_sha]:
+                logger.warning(
+                    "Review repo prep for %s/%s did not reach head %s: %s",
+                    repo_owner,
+                    repo_name,
+                    head_sha,
+                    output,
+                )
+                return False
     except Exception:  # noqa: BLE001
         logger.warning("Failed to prep review repo %s/%s", repo_owner, repo_name, exc_info=True)
-        return False
-
-    exit_code = getattr(result, "exit_code", None)
-    if exit_code not in (0, None):
-        logger.warning(
-            "Review repo prep for %s/%s exited %s: %s",
-            repo_owner,
-            repo_name,
-            exit_code,
-            getattr(result, "output", ""),
-        )
         return False
 
     logger.info(
@@ -138,28 +211,53 @@ async def materialize_trusted_skills(
     if not trusted_ref:
         return []
     dest_root = posixpath.join(posixpath.dirname(repo_dir), TRUSTED_SKILLS_DIRNAME)
-    q_repo_dir = shlex.quote(repo_dir)
-    q_ref = shlex.quote(trusted_ref)
+    repo_dir_shell = to_shell_path(sandbox_backend, repo_dir)
 
     sources: list[str] = []
     for skill_dir in skill_dirs:
         dest = posixpath.join(dest_root, skill_dir)
-        q_dest = shlex.quote(dest)
-        q_dir = shlex.quote(skill_dir)
-        depth = len(skill_dir.split("/"))
-        command = (
-            f"cd {q_repo_dir} && "
-            f"git cat-file -e {q_ref}:{q_dir} 2>/dev/null && "
-            f"rm -rf {q_dest} && mkdir -p {q_dest} && "
-            f"git archive {q_ref} {q_dir} | tar -x --strip-components={depth} -C {q_dest} && "
-            f"echo {q_dest}"
-        )
         try:
-            result = await asyncio.to_thread(sandbox_backend.execute, command)
+            exists, _ = await _git(
+                sandbox_backend,
+                repo_dir_shell,
+                ["cat-file", "-e", f"{trusted_ref}:{skill_dir}"],
+                timeout=30,
+            )
+            if not exists:
+                continue
+            listed, output = await _git(
+                sandbox_backend,
+                repo_dir_shell,
+                ["ls-tree", "-r", "--name-only", trusted_ref, "--", skill_dir],
+                timeout=30,
+            )
+            if not listed:
+                continue
+
+            wrote = False
+            prefix = f"{skill_dir.rstrip('/')}/"
+            for path in output.splitlines():
+                path = path.strip()
+                if not path.startswith(prefix) or path.endswith("/"):
+                    continue
+                shown, content = await _git(
+                    sandbox_backend,
+                    repo_dir_shell,
+                    ["show", f"{trusted_ref}:{path}"],
+                    timeout=30,
+                )
+                if not shown:
+                    continue
+                relative_path = path.removeprefix(prefix)
+                await asyncio.to_thread(
+                    sandbox_backend.write,
+                    posixpath.join(dest, relative_path),
+                    content,
+                )
+                wrote = True
         except Exception:  # noqa: BLE001
             logger.warning("Failed to extract trusted skills %s", skill_dir, exc_info=True)
             continue
-        output = getattr(result, "output", "") or ""
-        if dest in output.splitlines():
+        if wrote:
             sources.append(f"{dest}/")
     return sources

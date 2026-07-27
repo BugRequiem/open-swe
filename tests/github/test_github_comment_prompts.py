@@ -225,7 +225,7 @@ def test_construct_system_prompt_includes_coauthor_trailer_when_identity_present
 
     assert "Collaborative Attribution" in prompt
     # The user authors the commits; open-swe[bot] is the co-author/collaborator.
-    # Values are shell-escaped via shlex.quote; safe tokens need no quoting.
+    # Values are shell-escaped; safe tokens need no quoting.
     assert "git config user.name octocat" in prompt
     assert "git config user.email 1234+octocat@users.noreply.github.com" in prompt
     assert _BOT_TRAILER in prompt
@@ -245,7 +245,7 @@ def test_construct_system_prompt_includes_github_login_in_pr_footer() -> None:
         triggering_user_identity=identity,
     )
 
-    # A name with a space is shlex-quoted; the safe email is left bare.
+    # A name with a space is quoted; the safe email is left bare.
     assert "git config user.name 'Mona Lisa'" in prompt
     assert "git config user.email 1234+octocat@users.noreply.github.com" in prompt
     assert _BOT_TRAILER in prompt
@@ -290,6 +290,37 @@ def test_construct_system_prompt_shell_escapes_user_name() -> None:
     assert f"git config user.name {shlex.quote(hostile)}" in prompt
     # The raw, unescaped name must never appear as a bare shell argument.
     assert f"git config user.name {hostile}" not in prompt
+
+
+def test_construct_system_prompt_uses_windows_commit_identity_commands() -> None:
+    identity = CollaboratorIdentity(
+        display_name="Mona Lisa",
+        commit_name="Mona Lisa",
+        commit_email="1234+octocat@users.noreply.github.com",
+    )
+
+    prompt = construct_system_prompt(
+        working_dir="/",
+        sandbox_shell="windows",
+        triggering_user_identity=identity,
+    )
+
+    assert 'git config user.name "Mona Lisa"' in prompt
+    assert "git config user.email 1234+octocat@users.noreply.github.com" in prompt
+    assert "git config user.name 'Mona Lisa'" not in prompt
+
+
+def test_construct_system_prompt_warns_windows_local_clone_uses_host_paths() -> None:
+    prompt = construct_system_prompt(
+        working_dir="/",
+        sandbox_shell="windows",
+        sandbox_note=" Local Windows shell note.",
+    )
+
+    assert "local Windows shell" in prompt
+    assert "do not pass it to `execute`" in prompt
+    assert "use an explicit host path" in prompt
+    assert "cd / && GH_TOKEN=dummy gh repo clone" not in prompt
 
 
 def test_add_pr_collaboration_note_replaces_legacy_footer() -> None:

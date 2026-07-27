@@ -58,12 +58,12 @@ logger.debug(
 def is_bot_token_only_mode() -> bool:
     """Check if we're in bot-token-only mode.
 
-    This is the case when LANGSMITH_API_KEY_PROD is set (deployed) but neither
-    X_SERVICE_AUTH_JWT_SECRET nor USER_ID_API_KEY_MAP is configured, meaning we
-    can't resolve per-user GitHub OAuth tokens. In this mode the GitHub App
-    installation token is used for all git operations instead.
+    This is the case when runtime OAuth credentials are not configured, meaning
+    we can't resolve per-user GitHub OAuth tokens. In this mode the GitHub App
+    installation token is used for all git operations instead, including local
+    development without LangSmith.
     """
-    return bool(LANGSMITH_API_KEY and not X_SERVICE_AUTH_JWT_SECRET and not USER_ID_API_KEY_MAP)
+    return bool(not X_SERVICE_AUTH_JWT_SECRET and not USER_ID_API_KEY_MAP)
 
 
 def _retry_instruction(source: str) -> str:
@@ -388,8 +388,8 @@ async def _resolve_bot_installation_token(thread_id: str) -> tuple[str, str | No
     bot_token, expires_at = await get_github_app_installation_token_with_expiry()
     if not bot_token:
         raise RuntimeError(
-            "Bot-token-only mode is active (LANGSMITH_API_KEY_PROD set without "
-            "X_SERVICE_AUTH_JWT_SECRET) but the GitHub App is not configured. "
+            "Bot-token-only mode is active because runtime OAuth is not configured, "
+            "but the GitHub App is not configured. "
             "Set GITHUB_APP_ID, GITHUB_APP_PRIVATE_KEY, and GITHUB_APP_INSTALLATION_ID."
         )
     logger.info(
@@ -406,9 +406,9 @@ async def resolve_github_token(config: RunnableConfig, thread_id: str) -> tuple[
     per-user OAuth token from the dashboard store; GitHub runs are login-based;
     otherwise resolution falls back to email-based auth.
 
-    In bot-token-only mode (LANGSMITH_API_KEY_PROD set without
-    X_SERVICE_AUTH_JWT_SECRET), the GitHub App installation token is used
-    for all operations instead of per-user OAuth tokens.
+    In bot-token-only mode (runtime OAuth not configured), the GitHub App
+    installation token is used for all operations instead of per-user OAuth
+    tokens.
 
     Raises:
         RuntimeError: If source is missing or token resolution fails.

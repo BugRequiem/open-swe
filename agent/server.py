@@ -140,6 +140,7 @@ from .utils.model import (
 )
 from .utils.sandbox import create_sandbox
 from .utils.sandbox_paths import aresolve_sandbox_work_dir
+from .utils.sandbox_shell import local_shell_prompt, sandbox_shell, shell_join
 from .utils.sandbox_state import (
     SANDBOX_BACKENDS,
     get_or_create_sandbox_backend_proxy,
@@ -369,10 +370,17 @@ async def _refresh_github_proxy_or_recreate(
 
 
 async def _configure_git_identity(sandbox_backend: SandboxBackendProtocol) -> None:
+    shell = sandbox_shell(sandbox_backend)
     await asyncio.to_thread(
         sandbox_backend.execute,
-        f"git config --global user.name '{OPEN_SWE_BOT_NAME}' && "
-        f"git config --global user.email '{OPEN_SWE_BOT_EMAIL}'",
+        shell_join(["git", "config", "--global", "user.name", OPEN_SWE_BOT_NAME], shell=shell),
+    )
+    await asyncio.to_thread(
+        sandbox_backend.execute,
+        shell_join(
+            ["git", "config", "--global", "user.email", OPEN_SWE_BOT_EMAIL],
+            shell=shell,
+        ),
     )
 
 
@@ -763,6 +771,8 @@ class PrepareAgentRunMiddleware(BasePrepareRunMiddleware):
         )
         del github_token
         work_dir = await aresolve_sandbox_work_dir(sandbox_backend)
+        sandbox_note = local_shell_prompt(sandbox_backend, file_work_dir=work_dir)
+        shell = sandbox_shell(sandbox_backend)
         repo_custom_instructions = await _resolve_repo_custom_instructions(prompt_default_repo)
 
         try:
@@ -793,6 +803,8 @@ class PrepareAgentRunMiddleware(BasePrepareRunMiddleware):
             "work_dir": work_dir,
             "rendered_system_prompt": construct_system_prompt(
                 working_dir=work_dir,
+                sandbox_note=sandbox_note,
+                sandbox_shell=shell,
                 linear_project_id=self._linear_project_id,
                 linear_issue_number=self._linear_issue_number,
                 triggering_user_identity=triggering_user_identity,

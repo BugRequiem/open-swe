@@ -9,6 +9,7 @@ from agent.utils.sandbox_paths import (
     resolve_repo_dir,
     resolve_sandbox_work_dir,
 )
+from agent.utils.sandbox_shell import local_shell_prompt, shell_join, to_shell_path
 
 
 class _FakeProvider:
@@ -63,6 +64,20 @@ class _FakeSandboxBackend:
         return ExecuteResponse(output="", exit_code=1, truncated=False)
 
 
+class _FakeVirtualLocalBackend(_FakeSandboxBackend):
+    virtual_mode = True
+
+    def __init__(self, cwd) -> None:
+        super().__init__()
+        self.cwd = cwd
+
+
+class _FakeProxyBackend(_FakeSandboxBackend):
+    def __init__(self, current) -> None:
+        super().__init__()
+        self.current = current
+
+
 def test_resolve_repo_dir_uses_provider_work_dir() -> None:
     backend = _FakeSandboxBackend(
         provider=_FakeProvider(work_dir="/workspace"),
@@ -73,6 +88,47 @@ def test_resolve_repo_dir_uses_provider_work_dir() -> None:
 
     assert repo_dir == "/workspace/open-swe"
     assert backend.commands == ["test -d /workspace && test -w /workspace"]
+
+
+def test_resolve_sandbox_work_dir_uses_virtual_root_for_local_backend(tmp_path) -> None:
+    backend = _FakeVirtualLocalBackend(tmp_path)
+
+    work_dir = resolve_sandbox_work_dir(backend)
+
+    assert work_dir == "/"
+    assert backend.commands == []
+
+
+def test_resolve_sandbox_work_dir_unwraps_proxy_for_virtual_local_backend(tmp_path) -> None:
+    local_backend = _FakeVirtualLocalBackend(tmp_path)
+    backend = _FakeProxyBackend(local_backend)
+
+    work_dir = resolve_sandbox_work_dir(backend)
+
+    assert work_dir == "/"
+    assert backend.commands == []
+
+
+def test_virtual_local_path_maps_to_host_shell_path(tmp_path) -> None:
+    backend = _FakeVirtualLocalBackend(tmp_path)
+
+    assert to_shell_path(backend, "/repo/subdir") == str(tmp_path / "repo" / "subdir")
+    assert to_shell_path(backend, "relative") == "relative"
+
+
+def test_windows_shell_join_quotes_paths_with_spaces() -> None:
+    command = shell_join(["git", "-C", r"C:\Work Dir\repo", "status"], shell="windows")
+
+    assert command == 'git -C "C:\\Work Dir\\repo" status'
+
+
+def test_local_shell_prompt_describes_virtual_and_shell_paths(tmp_path) -> None:
+    backend = _FakeVirtualLocalBackend(tmp_path)
+
+    prompt = local_shell_prompt(backend, file_work_dir="/")
+
+    assert "file tools use virtual POSIX paths" in prompt
+    assert str(tmp_path) in prompt
 
 
 def test_resolve_sandbox_work_dir_falls_back_to_home_when_work_dir_is_not_writable() -> None:

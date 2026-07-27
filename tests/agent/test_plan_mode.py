@@ -235,3 +235,12 @@ def test_plan_mode_prompt_uses_plain_text_slack_approval() -> None:
 
     assert "reply naturally in the thread" in prompt
     assert "do not use Block Kit or approval buttons" in prompt
+
+
+def test_plan_mode_prompt_avoids_shell_specific_plan_directory_creation() -> None:
+    prompt = construct_system_prompt(working_dir="/", plan_mode=True, sandbox_shell="windows")
+
+    assert "except creating `/workspace/plans`" not in prompt
+    assert "use `execute` only if needed to create `/workspace/plans`" not in prompt
+    assert "Prefer `write_file` for the plan file" in prompt
+    assert "shell syntax described in Working Environment" in prompt

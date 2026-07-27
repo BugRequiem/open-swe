@@ -102,6 +102,7 @@ from .utils.github_token import cache_github_token_for_thread
 from .utils.model import DEFAULT_LLM_REASONING, make_model, provider_model_kwargs
 from .utils.repo_prep import materialize_trusted_skills, prepare_review_repo
 from .utils.sandbox_paths import aresolve_sandbox_work_dir
+from .utils.sandbox_shell import SandboxShell, local_shell_prompt, sandbox_shell
 from .utils.tracing import REVIEW_TRACING_PROJECT, traced_graph_factory
 
 HISTORICAL_REVIEW_GUIDANCE = """- **Anything that overlaps an existing PR review thread.** A
@@ -113,7 +114,7 @@ HISTORICAL_REVIEW_GUIDANCE = """- **Anything that overlaps an existing PR review
 
 REVIEWER_PROMPT_TEMPLATE = """You are a specialized code reviewer agent. Your job is to review one GitHub PR and publish a single review.
 
-Sandbox: `{working_dir}`. Invoke `gh` as `GH_TOKEN=dummy gh <command>`.
+Sandbox: `{working_dir}`. Invoke `gh` as `GH_TOKEN=dummy gh <command>`.{sandbox_note}
 
 Fetch the diff:
 
@@ -359,12 +360,11 @@ _REPO_READY_NOTE = """The repo is already cloned and checked out at the PR head 
 
 _REPO_NOT_READY_NOTE = """Repo prep FAILED: the checkout in `{working_dir}` may be missing or — worse —
 present but stale (at an old commit). Do NOT trust local files until you have
-re-prepped the tree yourself. Run:
+re-prepped the tree yourself. Recreate it using shell syntax that matches the
+Working Environment:
 
 ```
-cd {working_dir} || {{ cd {parent_dir} && GH_TOKEN=dummy gh repo clone {repo_owner}/{repo_name} && cd {repo_name}; }}
-GH_TOKEN=dummy git fetch origin {head_sha_or_placeholder} --quiet || GH_TOKEN=dummy git fetch origin refs/pull/{pr_number}/head --quiet
-git checkout --force {head_sha_or_placeholder} --quiet
+{repo_prep_commands}
 ```
 
 and verify `git rev-parse HEAD` matches the PR head before reading local
@@ -382,16 +382,36 @@ def _repo_checkout_note(
     repo_name: str,
     pr_number: int | str,
     head_sha: str,
+    shell: SandboxShell = "posix",
 ) -> str:
     if repo_ready:
         return _REPO_READY_NOTE.format(working_dir=working_dir)
+    if shell == "windows":
+        repo_prep_commands = "\n".join(
+            [
+                f"GH_TOKEN=dummy gh repo clone {repo_owner}/{repo_name} {repo_name}",
+                f"git -C {repo_name} fetch origin {head_sha or '<head_sha>'} --quiet",
+                f"git -C {repo_name} fetch origin refs/pull/{pr_number}/head --quiet",
+                f"git -C {repo_name} checkout --force {head_sha or '<head_sha>'} --quiet",
+            ]
+        )
+    else:
+        parent_dir = posixpath.dirname(working_dir) or working_dir
+        head = head_sha or "<head_sha>"
+        repo_prep_commands = "\n".join(
+            [
+                f"cd {working_dir} || {{ cd {parent_dir} && GH_TOKEN=dummy gh repo clone {repo_owner}/{repo_name} && cd {repo_name}; }}",
+                f"GH_TOKEN=dummy git fetch origin {head} --quiet || GH_TOKEN=dummy git fetch origin refs/pull/{pr_number}/head --quiet",
+                f"git checkout --force {head} --quiet",
+            ]
+        )
     return _REPO_NOT_READY_NOTE.format(
         working_dir=working_dir,
-        parent_dir=posixpath.dirname(working_dir) or working_dir,
         repo_owner=repo_owner or "<owner>",
         repo_name=repo_name or "<repo>",
         pr_number=pr_number if pr_number != "" else "<pr_number>",
         head_sha_or_placeholder=head_sha or "<head_sha>",
+        repo_prep_commands=repo_prep_commands,
     )
 
 
@@ -408,9 +428,12 @@ def _reviewer_system_prompt(
     repo_style_prompt: str | None = None,
     agents_md_content: str | None = None,
     api_standards_skill: str | None = None,
+    sandbox_note: str = "",
+    sandbox_shell: SandboxShell = "posix",
 ) -> str:
     prompt = REVIEWER_PROMPT_TEMPLATE.format(
         working_dir=working_dir,
+        sandbox_note=sandbox_note,
         repo_owner=repo_owner or "<owner>",
         repo_name=repo_name or "<repo>",
         pr_number=pr_number if pr_number != "" else "<pr_number>",
@@ -423,6 +446,7 @@ def _reviewer_system_prompt(
             repo_name=repo_name,
             pr_number=pr_number,
             head_sha=head_sha,
+            shell=sandbox_shell,
         ),
     )
     if reviewer_eval:
@@ -1008,7 +1032,9 @@ class PrepareReviewerRunMiddleware(BasePrepareRunMiddleware):
         skill_sources: list[str] = []
         if repo_ready and repo_name:
             skill_sources = await materialize_trusted_skills(
-                sandbox_backend, repo_dir=f"{work_dir}/{repo_name}", trusted_ref=base_sha
+                sandbox_backend,
+                repo_dir=posixpath.join(work_dir, repo_name),
+                trusted_ref=base_sha,
             )
 
         pr_url = str(configurable.get("pr_url", "") or "")
@@ -1185,7 +1211,7 @@ class PrepareReviewerRunMiddleware(BasePrepareRunMiddleware):
                 )
 
         system_prompt = _reviewer_system_prompt(
-            f"{work_dir}/{repo_name}" if repo_name else work_dir,
+            posixpath.join(work_dir, repo_name) if repo_name else work_dir,
             repo_owner=repo_owner,
             repo_name=repo_name,
             pr_number=pr_number if isinstance(pr_number, int) else "",
@@ -1196,6 +1222,8 @@ class PrepareReviewerRunMiddleware(BasePrepareRunMiddleware):
             repo_style_prompt=repo_style_prompt,
             agents_md_content=agents_md_content,
             api_standards_skill=api_standards_skill,
+            sandbox_note=local_shell_prompt(sandbox_backend, file_work_dir=work_dir),
+            sandbox_shell=sandbox_shell(sandbox_backend),
         )
         trace_context_prompt = format_pr_trace_context_prompt(pr_trace_context)
         if trace_context_prompt:

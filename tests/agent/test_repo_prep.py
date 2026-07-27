@@ -13,12 +13,15 @@ class _FakeSandboxBackend:
         raise_exc: bool = False,
         output: str = "",
         outputs: list[str] | None = None,
+        results: list[tuple[int, str]] | None = None,
     ) -> None:
         self._exit_code = exit_code
         self._raise = raise_exc
         self._output = output
         self._outputs = outputs
+        self._results = results
         self.commands: list[str] = []
+        self.writes: list[tuple[str, str]] = []
 
     @property
     def id(self) -> str:
@@ -29,14 +32,36 @@ class _FakeSandboxBackend:
         if self._raise:
             raise RuntimeError("sandbox unreachable")
         self.commands.append(command)
+        exit_code = self._exit_code
         output = self._output
-        if self._outputs is not None:
+        if self._results is not None:
+            exit_code, output = self._results[len(self.commands) - 1]
+        elif self._outputs is not None:
             output = self._outputs[len(self.commands) - 1]
-        return ExecuteResponse(output=output, exit_code=self._exit_code, truncated=False)
+        return ExecuteResponse(output=output, exit_code=exit_code, truncated=False)
+
+    def write(self, file_path: str, content: str):
+        self.writes.append((file_path, content))
+        return {"success": True}
+
+
+class _FakeProxySandboxBackend(_FakeSandboxBackend):
+    def _prepare_local_github_command(self):
+        raise AssertionError("marker only")
 
 
 async def test_prepare_review_repo_clones_and_checks_out_head() -> None:
-    backend = _FakeSandboxBackend()
+    backend = _FakeSandboxBackend(
+        results=[
+            (1, ""),
+            (0, ""),
+            (0, ""),
+            (1, ""),
+            (0, ""),
+            (0, ""),
+            (0, "abc123\n"),
+        ]
+    )
     ok = await prepare_review_repo(
         backend,
         work_dir="/work",
@@ -47,20 +72,45 @@ async def test_prepare_review_repo_clones_and_checks_out_head() -> None:
         base_sha="def456",
     )
     assert ok is True
-    assert len(backend.commands) == 1
-    cmd = backend.commands[0]
-    assert "gh repo clone acme/widget" in cmd
-    assert "/work/widget/.git" in cmd
-    assert "git fetch origin def456" in cmd
-    assert "git fetch origin refs/pull/42/head" in cmd
-    assert "git checkout --force abc123 --quiet" in cmd
-    assert "git checkout --force abc123 --quiet 2>/dev/null || true" not in cmd
-    assert '[ "$(git rev-parse HEAD)" = abc123 ]' in cmd
-    assert "git fetch --all --quiet || true" in cmd
+    assert backend.commands == [
+        "git -C /work/widget rev-parse --git-dir",
+        "gh repo clone acme/widget /work/widget",
+        "git -C /work/widget fetch origin def456 --quiet",
+        "git -C /work/widget fetch origin abc123 --quiet",
+        "git -C /work/widget fetch origin refs/pull/42/head --quiet",
+        "git -C /work/widget checkout --force abc123 --quiet",
+        "git -C /work/widget rev-parse HEAD",
+    ]
+
+
+async def test_prepare_review_repo_uses_dummy_token_prefix_for_proxy_backend() -> None:
+    backend = _FakeProxySandboxBackend(results=[(1, ""), (0, "")])
+
+    ok = await prepare_review_repo(
+        backend,
+        work_dir="/work",
+        repo_owner="acme",
+        repo_name="widget",
+        head_sha="",
+    )
+
+    assert ok is True
+    assert backend.commands == [
+        "git -C /work/widget rev-parse --git-dir",
+        "GH_TOKEN=dummy gh repo clone acme/widget /work/widget",
+    ]
 
 
 async def test_prepare_review_repo_skips_pull_ref_without_pr_number() -> None:
-    backend = _FakeSandboxBackend()
+    backend = _FakeSandboxBackend(
+        results=[
+            (1, ""),
+            (0, ""),
+            (0, ""),
+            (0, ""),
+            (0, "abc123\n"),
+        ]
+    )
     ok = await prepare_review_repo(
         backend,
         work_dir="/work",
@@ -69,11 +119,11 @@ async def test_prepare_review_repo_skips_pull_ref_without_pr_number() -> None:
         head_sha="abc123",
     )
     assert ok is True
-    assert "refs/pull" not in backend.commands[0]
+    assert not any("refs/pull" in command for command in backend.commands)
 
 
 async def test_prepare_review_repo_skips_checkout_without_head() -> None:
-    backend = _FakeSandboxBackend()
+    backend = _FakeSandboxBackend(results=[(1, ""), (0, "")])
     ok = await prepare_review_repo(
         backend,
         work_dir="/work",
@@ -82,7 +132,7 @@ async def test_prepare_review_repo_skips_checkout_without_head() -> None:
         head_sha="",
     )
     assert ok is True
-    assert "git checkout" not in backend.commands[0]
+    assert not any("git checkout" in command for command in backend.commands)
 
 
 async def test_prepare_review_repo_requires_owner_and_name() -> None:
@@ -111,15 +161,25 @@ async def test_prepare_review_repo_returns_false_on_exception() -> None:
 
 
 async def test_materialize_trusted_skills_extracts_from_trusted_ref() -> None:
-    backend = _FakeSandboxBackend(outputs=["/work/.review-skills/.agents/skills\n", ""])
+    backend = _FakeSandboxBackend(
+        results=[
+            (0, ""),
+            (0, ".agents/skills/foo/SKILL.md\n"),
+            (0, "skill body"),
+            (1, ""),
+        ]
+    )
     sources = await materialize_trusted_skills(
         backend, repo_dir="/work/widget", trusted_ref="def456"
     )
     assert sources == ["/work/.review-skills/.agents/skills/"]
-    assert len(backend.commands) == 2
-    for cmd in backend.commands:
-        assert "git cat-file -e def456:" in cmd
-        assert "git archive def456" in cmd
+    assert backend.commands == [
+        "git -C /work/widget cat-file -e def456:.agents/skills",
+        "git -C /work/widget ls-tree -r --name-only def456 -- .agents/skills",
+        "git -C /work/widget show def456:.agents/skills/foo/SKILL.md",
+        "git -C /work/widget cat-file -e def456:.claude/skills",
+    ]
+    assert backend.writes == [("/work/.review-skills/.agents/skills/foo/SKILL.md", "skill body")]
 
 
 async def test_materialize_trusted_skills_empty_without_ref() -> None:

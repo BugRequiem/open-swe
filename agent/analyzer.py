@@ -55,6 +55,7 @@ from .utils.deferred_model import make_deferred_error_model
 from .utils.github_app import get_github_app_installation_token
 from .utils.model import DEFAULT_LLM_REASONING, make_model, provider_model_kwargs
 from .utils.sandbox_paths import aresolve_sandbox_work_dir
+from .utils.sandbox_shell import local_shell_prompt
 from .utils.sandbox_state import unwrap_sandbox_backend
 from .utils.tracing import REVIEW_TRACING_PROJECT, traced_graph_factory
 
@@ -66,7 +67,7 @@ STYLE_ANALYZER_MODEL_CALL_LIMIT = 80
 # This base prompt only orients the agent and points it at the right skill.
 STYLE_ANALYZER_PROMPT = """You are a code-review style analyst for `{repo_owner}/{repo_name}`.
 
-Sandbox: `{working_dir}`. Use the shell (``execute``) to run GitHub commands.
+Sandbox: `{working_dir}`. Use the shell (``execute``) to run GitHub commands.{sandbox_note}
 **Always invoke gh as:** `GH_TOKEN=dummy gh <command>`.
 
 Your job is to produce/refine the per-repo review-style prompt and persist it with
@@ -148,6 +149,7 @@ class PrepareAnalyzerRunMiddleware(BasePrepareRunMiddleware):
             repo_owner=owner or "<owner>",
             repo_name=name or "<repo>",
             working_dir=work_dir,
+            sandbox_note=local_shell_prompt(sandbox_backend, file_work_dir=work_dir),
             mode=mode,
             skill_path=skill_path_for_mode(mode),
             reviewer_themes=REVIEWER_STYLE_THEMES.strip(),

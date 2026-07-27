@@ -1,4 +1,5 @@
 import json
+import os
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -20,6 +21,18 @@ class FakeSandboxBackend(SandboxBackendProtocol):
 
     def execute(self, command: str, *, timeout: int | None = None) -> ExecuteResponse:
         return ExecuteResponse(output=f"{self.id}: {command}: {timeout}", exit_code=0)
+
+
+class FakeLocalEnvSandboxBackend(FakeSandboxBackend):
+    def __init__(self) -> None:
+        self._env: dict[str, str] = {}
+
+    def execute(self, command: str, *, timeout: int | None = None) -> ExecuteResponse:
+        token = self._env.get("GH_TOKEN", "")
+        return ExecuteResponse(
+            output=f"{self.id}: {command}: {timeout}: env={token}",
+            exit_code=0,
+        )
 
 
 def _tool_request(thread_id: str = "thread-1") -> ToolCallRequest:
@@ -114,6 +127,121 @@ def test_repeated_sandbox_errors_trigger_circuit_breaker_once() -> None:
         MagicMock(),
     )
     assert repeated is None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "GH_TOKEN=dummy gh repo list",
+        "GH_TOKEN=\"dummy\" gh repo list",
+        "GH_TOKEN='dummy' gh repo list",
+        "set GH_TOKEN=dummy&& gh repo list",
+        "set GH_TOKEN=dummy && gh repo list",
+        "set \"GH_TOKEN=dummy\"&& gh repo list",
+        "set \"GH_TOKEN=dummy\" && gh repo list",
+        "cd test && set GH_TOKEN=dummy&& gh repo list",
+        "cd test && set GH_TOKEN=dummy && gh repo list",
+        "cd test && set \"GH_TOKEN=dummy\"&& gh repo list",
+        "cd test && GH_TOKEN=dummy gh repo list",
+        "GH_TOKEN=dummy gh repo list && GH_TOKEN=dummy gh issue list",
+        "set GH_TOKEN=dummy&& gh repo list && set GH_TOKEN=dummy&& gh issue list",
+        "echo ok | GH_TOKEN=dummy gh repo list",
+        "$env:GH_TOKEN=dummy; gh repo list",
+        "$env:GH_TOKEN=\"dummy\"; gh repo list",
+        "$env:GH_TOKEN='dummy'; gh repo list",
+        "cd test; $env:GH_TOKEN=dummy; gh repo list",
+        "cd test && $env:GH_TOKEN=\"dummy\"; gh repo list",
+        "$env:GH_TOKEN=dummy; gh repo list; $env:GH_TOKEN=dummy; gh issue list",
+    ],
+)
+def test_local_proxy_replaces_dummy_github_token_and_redacts_output(command: str) -> None:
+    backend = FakeLocalEnvSandboxBackend()
+    proxy = set_sandbox_backend("thread-local", backend)
+
+    try:
+        with (
+            patch.dict(os.environ, {"SANDBOX_TYPE": "local"}),
+            patch(
+                "agent.utils.sandbox_state.get_cached_github_token_for_thread",
+                return_value="ghs_secret",
+            ),
+        ):
+            result = proxy.execute(command)
+
+        assert result.exit_code == 0
+        assert "dummy" not in result.output
+        assert "ghs_secret" not in result.output
+        assert "[REDACTED_GITHUB_TOKEN]" in result.output
+        assert "gh repo list" in result.output
+        assert "GH_TOKEN=" not in result.output
+        assert "$env:GH_TOKEN" not in result.output
+        assert "set " not in result.output.lower()
+        assert "GH_TOKEN" not in backend._env
+    finally:
+        clear_sandbox_backend("thread-local")
+
+
+def test_local_proxy_does_not_rewrite_quoted_dummy_github_token_text() -> None:
+    backend = FakeLocalEnvSandboxBackend()
+    proxy = set_sandbox_backend("thread-local", backend)
+    command = 'echo "note; GH_TOKEN=dummy gh repo list"'
+
+    try:
+        with (
+            patch.dict(os.environ, {"SANDBOX_TYPE": "local"}),
+            patch(
+                "agent.utils.sandbox_state.get_cached_github_token_for_thread",
+                return_value="ghs_secret",
+            ),
+        ):
+            result = proxy.execute(command)
+
+        assert result.output == f"sb-new: {command}: None: env="
+        assert "[REDACTED_GITHUB_TOKEN]" not in result.output
+        assert "GH_TOKEN" not in backend._env
+    finally:
+        clear_sandbox_backend("thread-local")
+
+
+def test_local_proxy_preserves_quoted_text_while_rewriting_real_segment() -> None:
+    backend = FakeLocalEnvSandboxBackend()
+    proxy = set_sandbox_backend("thread-local", backend)
+
+    try:
+        with (
+            patch.dict(os.environ, {"SANDBOX_TYPE": "local"}),
+            patch(
+                "agent.utils.sandbox_state.get_cached_github_token_for_thread",
+                return_value="ghs_secret",
+            ),
+        ):
+            result = proxy.execute('echo "GH_TOKEN=dummy gh repo list" && GH_TOKEN=dummy gh api')
+
+        assert 'echo "GH_TOKEN=dummy gh repo list" && gh api' in result.output
+        assert "ghs_secret" not in result.output
+        assert "[REDACTED_GITHUB_TOKEN]" in result.output
+        assert "GH_TOKEN" not in backend._env
+    finally:
+        clear_sandbox_backend("thread-local")
+
+
+def test_local_proxy_leaves_dummy_token_when_no_thread_token() -> None:
+    backend = FakeSandboxBackend()
+    proxy = set_sandbox_backend("thread-local", backend)
+
+    try:
+        with (
+            patch.dict(os.environ, {"SANDBOX_TYPE": "local"}),
+            patch(
+                "agent.utils.sandbox_state.get_cached_github_token_for_thread",
+                return_value=None,
+            ),
+        ):
+            result = proxy.execute("GH_TOKEN=dummy gh repo list")
+
+        assert result.output == "sb-new: GH_TOKEN=dummy gh repo list: None"
+    finally:
+        clear_sandbox_backend("thread-local")
 
 
 def test_repeated_sandbox_recreations_trigger_circuit_breaker() -> None:

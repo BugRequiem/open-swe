@@ -24,6 +24,7 @@ from ..dashboard.workflow_approval import (
 )
 from ..tools.slack_thread_reply import build_workflow_approval_blocks
 from ..utils.dashboard_links import dashboard_workflow_approval_url
+from ..utils.sandbox_shell import sandbox_shell, shell_join
 from ..utils.sandbox_state import SANDBOX_BACKENDS
 from ..utils.slack import post_slack_thread_reply_with_ts
 
@@ -219,17 +220,19 @@ def _safe_ref(ref: str, *, allow_head: bool) -> bool:
     return not any(part in {"", ".", ".."} for part in ref.split("/"))
 
 
-def _git_command(repo_dir: str | None, args: str) -> str:
+def _git_command(backend: Any, repo_dir: str | None, args: list[str]) -> str:
+    command_args = ["git"]
     if repo_dir:
-        return f"git -C {shlex.quote(repo_dir)} {args}"
-    return f"git {args}"
+        command_args.extend(["-C", repo_dir])
+    command_args.extend(args)
+    return shell_join(command_args, shell=sandbox_shell(backend))
 
 
-def _run_git(backend: Any, repo_dir: str | None, args: str) -> GitInspectResult:
+def _run_git(backend: Any, repo_dir: str | None, args: list[str]) -> GitInspectResult:
     try:
-        response = backend.execute(_git_command(repo_dir, args), timeout=30)
+        response = backend.execute(_git_command(backend, repo_dir, args), timeout=30)
     except Exception:
-        logger.debug("workflow push inspection failed for git %s", args, exc_info=True)
+        logger.debug("workflow push inspection failed for git %s", " ".join(args), exc_info=True)
         return GitInspectResult("", False)
     return GitInspectResult(_response_output(response).strip(), _response_ok(response))
 
@@ -295,47 +298,47 @@ def _approval_url(thread_id: str | None, fingerprint: str) -> str | None:
 
 
 def _workflow_change_for_push(backend: Any, parsed: ParsedGitPush) -> WorkflowPushChange | None:
-    root_result = _run_git(backend, parsed.repo_dir, "rev-parse --show-toplevel")
+    root_result = _run_git(backend, parsed.repo_dir, ["rev-parse", "--show-toplevel"])
     if not root_result.ok:
         return None
     root = _first_line(root_result.output)
     if not root:
         return None
 
-    branch = _run_git(backend, root, "rev-parse --abbrev-ref HEAD")
+    branch = _run_git(backend, root, ["rev-parse", "--abbrev-ref", "HEAD"])
     branch_name = _first_line(branch.output) if branch.ok else ""
     if not branch_name or branch_name == "HEAD" or parsed.remote_ref != branch_name:
         return None
     if parsed.local_ref not in {"HEAD", branch_name}:
         return None
 
-    target_sha = _run_git(backend, root, f"rev-parse {shlex.quote(parsed.local_ref)}")
+    target_sha = _run_git(backend, root, ["rev-parse", parsed.local_ref])
     head = _first_line(target_sha.output) if target_sha.ok else ""
     if not head or not _GIT_OBJECT_ID.fullmatch(head):
         return None
 
     remote_branch = f"refs/remotes/{parsed.remote}/{parsed.remote_ref}"
     remote_branch_exists = _run_git(
-        backend, root, f"rev-parse --verify {shlex.quote(remote_branch)}"
+        backend, root, ["rev-parse", "--verify", remote_branch]
     )
     if remote_branch_exists.ok and _first_line(remote_branch_exists.output):
         base_ref = remote_branch
-        range_expr = f"{shlex.quote(base_ref)}..{shlex.quote(head)}"
-        base_sha = _first_line(_run_git(backend, root, f"rev-parse {shlex.quote(base_ref)}").output)
+        range_expr = f"{base_ref}..{head}"
+        base_sha = _first_line(_run_git(backend, root, ["rev-parse", base_ref]).output)
     else:
-        origin_head = _run_git(backend, root, "symbolic-ref --short refs/remotes/origin/HEAD")
+        origin_head = _run_git(backend, root, ["symbolic-ref", "--short", "refs/remotes/origin/HEAD"])
         base_ref = _first_line(origin_head.output) if origin_head.ok else "origin/main"
-        range_expr = f"{shlex.quote(base_ref)}...{shlex.quote(head)}"
+        range_expr = f"{base_ref}...{head}"
         base_sha = _first_line(
             _run_git(
-                backend, root, f"merge-base {shlex.quote(head)} {shlex.quote(base_ref)}"
+                backend, root, ["merge-base", head, base_ref]
             ).output
         )
 
     names = _run_git(
         backend,
         root,
-        f"diff --name-only --diff-filter=ACMRTD {range_expr} -- .github/workflows",
+        ["diff", "--name-only", "--diff-filter=ACMRTD", range_expr, "--", ".github/workflows"],
     )
     if not names.ok:
         return None
@@ -347,21 +350,23 @@ def _workflow_change_for_push(backend: Any, parsed: ParsedGitPush) -> WorkflowPu
     if not files:
         return None
 
-    diff = _run_git(backend, root, f"diff --binary --full-index {range_expr} -- .github/workflows")
+    diff = _run_git(
+        backend, root, ["diff", "--binary", "--full-index", range_expr, "--", ".github/workflows"]
+    )
     if not diff.ok or not diff.output:
         return None
-    numstat = _run_git(backend, root, f"diff --numstat {range_expr} -- .github/workflows")
+    numstat = _run_git(backend, root, ["diff", "--numstat", range_expr, "--", ".github/workflows"])
     diff_preview, diff_preview_truncated = _diff_preview(diff.output)
     diff_stats = _diff_stats(files, numstat.output if numstat.ok else "")
 
-    remote = _run_git(backend, root, "config --get remote.origin.url")
+    remote = _run_git(backend, root, ["config", "--get", "remote.origin.url"])
     repo = _normalize_remote(_first_line(remote.output)) if remote.ok else ""
     fixed_refspec = f"{head}:refs/heads/{parsed.remote_ref}"
     fixed_args = ["push"]
     if parsed.set_upstream:
         fixed_args.append("--set-upstream")
     fixed_args.extend([parsed.remote, fixed_refspec])
-    fixed_command = _git_command(root, " ".join(shlex.quote(arg) for arg in fixed_args))
+    fixed_command = _git_command(backend, root, fixed_args)
     payload = {
         "repo": repo,
         "branch": branch_name,

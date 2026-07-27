@@ -67,6 +67,27 @@ async def test_cache_readers_after_refresh(fake_store: _FakeStore) -> None:
 
 
 @pytest.mark.asyncio
+async def test_email_for_login_refetches_after_stale_cache(fake_store: _FakeStore) -> None:
+    await um.refresh_cache()
+    assert await um.email_for_login("late") is None
+
+    await fake_store.put_item(
+        um.USER_MAPPINGS_NAMESPACE,
+        "late",
+        {
+            "github_login": "late",
+            "work_email": "late@example.com",
+            "slack_user_id": None,
+            "source": "slack_oauth",
+            "status": "active",
+        },
+    )
+
+    assert await um.email_for_login("late") == "late@example.com"
+    assert um.cached_email_for_login("late") == "late@example.com"
+
+
+@pytest.mark.asyncio
 async def test_pending_status_not_trusted(fake_store: _FakeStore) -> None:
     await um.upsert_mapping(github_login="newbie", work_email="n@x.com", status="pending")
     um.clear_cache()
