@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import logging
 import os
+import uuid
 from typing import Any
 
 from langgraph_sdk import get_client
@@ -54,7 +55,11 @@ async def queue_message_for_thread(
     try:
         namespace = ("queue", thread_id)
         key = "pending_messages"
-        new_message = {"content": message_content}
+        new_message = {
+            "id": uuid.uuid4().hex,
+            "content": message_content,
+            "created_at_ms": _queued_now_ms(),
+        }
 
         existing_messages: list[dict[str, Any]] = []
         try:
@@ -82,3 +87,75 @@ async def queue_message_for_thread(
     except Exception:
         logger.exception("Failed to queue message for thread %s", thread_id)
         return False
+
+
+def _queued_now_ms() -> int:
+    from datetime import UTC, datetime
+
+    return int(datetime.now(UTC).timestamp() * 1000)
+
+
+async def list_queued_messages_for_thread(thread_id: str) -> list[dict[str, Any]]:
+    client = langgraph_client()
+    namespace = ("queue", thread_id)
+    try:
+        item = await client.store.get_item(namespace, "pending_messages")
+    except Exception:
+        logger.debug("Failed to read queued messages for thread %s", thread_id, exc_info=True)
+        return []
+    value = item.get("value") if isinstance(item, dict) else getattr(item, "value", None)
+    messages = value.get("messages") if isinstance(value, dict) else None
+    if not isinstance(messages, list):
+        return []
+    result: list[dict[str, Any]] = []
+    for index, message in enumerate(messages):
+        if not isinstance(message, dict):
+            continue
+        content = message.get("content")
+        text = ""
+        images: list[dict[str, Any]] = []
+        if isinstance(content, str):
+            text = content
+        elif isinstance(content, dict):
+            text = str(content.get("display_text") or content.get("text") or "")
+            raw_images = content.get("images")
+            if isinstance(raw_images, list):
+                images = _queued_image_chunks(raw_images)
+        elif isinstance(content, list):
+            texts = [
+                str(block.get("text") or "")
+                for block in content
+                if isinstance(block, dict) and block.get("type") in {"text", "input_text"}
+            ]
+            text = "\n".join(item for item in texts if item)
+            images = _queued_image_chunks(content)
+        result.append(
+            {
+                "id": str(message.get("id") or f"queued-{index}"),
+                "content": text,
+                "images": images,
+                "createdAt": int(message.get("created_at_ms") or 0),
+            }
+        )
+    return result
+
+
+def _queued_image_chunks(blocks: list[Any]) -> list[dict[str, Any]]:
+    images: list[dict[str, Any]] = []
+    for block in blocks:
+        if not isinstance(block, dict):
+            continue
+        raw_base64 = block.get("base64")
+        raw_mime = block.get("mimeType") or block.get("mime_type")
+        if not isinstance(raw_base64, str) or not isinstance(raw_mime, str):
+            continue
+        image: dict[str, Any] = {
+            "kind": "image",
+            "base64": raw_base64,
+            "mimeType": raw_mime,
+        }
+        file_name = block.get("fileName") or block.get("file_name")
+        if isinstance(file_name, str) and file_name:
+            image["fileName"] = file_name
+        images.append(image)
+    return images

@@ -60,6 +60,27 @@ from .oauth import (
     sanitize_redirect_to,
 )
 from .options import FABLE_MODEL_IDS, SUPPORTED_MODELS, gate_fable_model
+from .product_api import (
+    ProductApprovalDecisionBody,
+    ProductProjectCreateBody,
+    ProductProjectMessageBody,
+    ProductProjectThreadCreateBody,
+    ProductUploadBody,
+    create_product_project,
+    create_product_project_thread,
+    decide_product_approval,
+    delete_product_project_for_user,
+    delete_product_project_upload,
+    get_product_project_detail,
+    get_product_thread_state,
+    list_product_projects,
+    proxy_product_thread_commands,
+    proxy_product_thread_history,
+    proxy_product_thread_run_cancel,
+    proxy_product_thread_stream_events,
+    send_product_project_message,
+    upload_product_project_document,
+)
 from .profiles import (
     ProfileUpdate,
     get_profile,
@@ -1489,6 +1510,185 @@ async def api_delete_schedule(
 ) -> Response:
     await delete_agent_schedule(schedule_id, session["sub"], email=session.get("email"))
     return Response(status_code=204)
+
+
+@router.get("/product-projects")
+async def api_list_product_projects(
+    session: dict[str, Any] = _SESSION_DEP,
+) -> list[dict[str, Any]]:
+    return await list_product_projects(session["sub"])
+
+
+@router.post("/product-projects")
+async def api_create_product_project(
+    body: ProductProjectCreateBody,
+    session: dict[str, Any] = _SESSION_DEP,
+) -> dict[str, Any]:
+    return await create_product_project(session["sub"], body, email=session.get("email"))
+
+
+@router.get("/product-projects/{project_id}")
+async def api_get_product_project(
+    project_id: str,
+    session: dict[str, Any] = _SESSION_DEP,
+) -> dict[str, Any]:
+    return await get_product_project_detail(project_id, session["sub"])
+
+
+@router.delete("/product-projects/{project_id}")
+async def api_delete_product_project(
+    project_id: str,
+    session: dict[str, Any] = _SESSION_DEP,
+) -> Response:
+    await delete_product_project_for_user(project_id, session["sub"])
+    return Response(status_code=204)
+
+
+@router.post("/product-projects/{project_id}/messages")
+async def api_send_product_project_message(
+    project_id: str,
+    body: ProductProjectMessageBody,
+    session: dict[str, Any] = _SESSION_DEP,
+) -> dict[str, Any]:
+    return await send_product_project_message(
+        project_id,
+        session["sub"],
+        body,
+        email=session.get("email"),
+    )
+
+
+@router.post("/product-projects/{project_id}/threads")
+async def api_create_product_project_thread(
+    project_id: str,
+    body: ProductProjectThreadCreateBody,
+    session: dict[str, Any] = _SESSION_DEP,
+) -> dict[str, Any]:
+    return await create_product_project_thread(project_id, session["sub"], body)
+
+
+@router.get("/product-projects/{project_id}/threads/{thread_id}/state")
+async def api_product_thread_state(
+    project_id: str,
+    thread_id: str,
+    session: dict[str, Any] = _SESSION_DEP,
+) -> dict[str, Any]:
+    return await get_product_thread_state(
+        project_id,
+        thread_id,
+        session["sub"],
+        email=session.get("email"),
+    )
+
+
+@router.post("/product-projects/{project_id}/threads/{thread_id}/stream/events")
+async def api_product_thread_stream_events(
+    project_id: str,
+    thread_id: str,
+    request: Request,
+    session: dict[str, Any] = _SESSION_DEP,
+) -> StreamingResponse:
+    body = await request.body()
+    stream = await proxy_product_thread_stream_events(
+        project_id,
+        thread_id,
+        session["sub"],
+        body,
+        email=session.get("email"),
+        content_type=request.headers.get("content-type", "application/json"),
+    )
+    return StreamingResponse(
+        stream,
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "Connection": "keep-alive"},
+    )
+
+
+@router.post("/product-projects/{project_id}/threads/{thread_id}/commands")
+async def api_product_thread_commands(
+    project_id: str,
+    thread_id: str,
+    request: Request,
+    session: dict[str, Any] = _SESSION_DEP,
+) -> Response:
+    body = await request.body()
+    status_code, content, media_type = await proxy_product_thread_commands(
+        project_id,
+        thread_id,
+        session["sub"],
+        body,
+        email=session.get("email"),
+        content_type=request.headers.get("content-type", "application/json"),
+    )
+    return Response(content=content, status_code=status_code, media_type=media_type)
+
+
+@router.post("/product-projects/{project_id}/threads/{thread_id}/history")
+async def api_product_thread_history(
+    project_id: str,
+    thread_id: str,
+    request: Request,
+    session: dict[str, Any] = _SESSION_DEP,
+) -> Response:
+    body = await request.body()
+    status_code, content, media_type = await proxy_product_thread_history(
+        project_id,
+        thread_id,
+        session["sub"],
+        body,
+        email=session.get("email"),
+        content_type=request.headers.get("content-type", "application/json"),
+    )
+    return Response(content=content, status_code=status_code, media_type=media_type)
+
+
+@router.post("/product-projects/{project_id}/threads/{thread_id}/runs/{run_id}/cancel")
+async def api_product_thread_run_cancel(
+    project_id: str,
+    thread_id: str,
+    run_id: str,
+    wait: str = "0",
+    action: str = "interrupt",
+    session: dict[str, Any] = _SESSION_DEP,
+) -> Response:
+    status_code, content, media_type = await proxy_product_thread_run_cancel(
+        project_id,
+        thread_id,
+        run_id,
+        session["sub"],
+        wait=wait,
+        action=action,
+        email=session.get("email"),
+    )
+    return Response(content=content, status_code=status_code, media_type=media_type)
+
+
+@router.post("/product-projects/{project_id}/uploads")
+async def api_upload_product_project_document(
+    project_id: str,
+    body: ProductUploadBody,
+    session: dict[str, Any] = _SESSION_DEP,
+) -> dict[str, Any]:
+    return await upload_product_project_document(project_id, session["sub"], body)
+
+
+@router.delete("/product-projects/{project_id}/uploads/{upload_id}")
+async def api_delete_product_project_upload(
+    project_id: str,
+    upload_id: str,
+    session: dict[str, Any] = _SESSION_DEP,
+) -> dict[str, Any]:
+    return await delete_product_project_upload(project_id, upload_id, session["sub"])
+
+
+@router.post("/product-projects/{project_id}/approvals/{approval_key}")
+async def api_decide_product_approval(
+    project_id: str,
+    approval_key: str,
+    body: ProductApprovalDecisionBody,
+    session: dict[str, Any] = _SESSION_DEP,
+) -> dict[str, Any]:
+    return await decide_product_approval(project_id, approval_key, session["sub"], body)
 
 
 @router.get("/threads")

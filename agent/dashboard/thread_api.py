@@ -24,6 +24,7 @@ from ..utils.thread_ops import (
     get_thread_active_status,
     langgraph_client,
     langgraph_url,
+    list_queued_messages_for_thread,
     queue_message_for_thread,
 )
 from .agent_overrides import normalize_profile_overrides
@@ -35,6 +36,7 @@ from .options import (
     model_supports_images,
 )
 from .pr_diff import build_pr_diff_files
+from .product_projects import delete_product_thread
 from .profiles import get_profile, get_valid_access_token
 from .team_settings import get_team_default_model, get_team_fable_enabled
 from .user_mappings import email_for_login
@@ -44,14 +46,13 @@ logger = logging.getLogger(__name__)
 _ASSISTANT_ID = "agent"
 _DASHBOARD_SOURCE = "dashboard"
 # Modes required for the v2 event-stream protocol (`POST …/stream/events`).
-# `@langchain/react` subscribes to `messages`, `tools`, `lifecycle`, etc.;
+# `tools` is an @langchain/react projection, not a LangGraph stream mode.
 # legacy `messages-tuple`-only runs emit almost nothing on those channels.
 _DASHBOARD_STREAM_MODES: tuple[str, ...] = (
     "values",
     "updates",
     "messages",
     "messages-tuple",
-    "tools",
     "checkpoints",
     "events",
 )
@@ -61,7 +62,8 @@ _MAX_DASHBOARD_IMAGE_BYTES = 10 * 1024 * 1024
 _PROXY_REQUEST_TIMEOUT = httpx.Timeout(30.0, connect=5.0)
 _PROXY_STREAM_TIMEOUT = httpx.Timeout(None)
 # Sources whose threads should surface in the Agents UI (besides "dashboard").
-_SURFACED_SOURCES: tuple[str, ...] = ("dashboard", "github", "slack", "linear", "schedule")
+_SURFACED_SOURCES: tuple[str, ...] = ("dashboard", "github", "slack", "linear", "schedule", "product")
+_READABLE_SOURCES: tuple[str, ...] = _SURFACED_SOURCES
 # PR lifecycle states surfaced to the UI for a thread's associated pull request.
 _PR_STATES: frozenset[str] = frozenset({"draft", "open", "merged", "closed"})
 _RECOVERY_PATCH_LIMIT_BYTES = 25 * 1024 * 1024
@@ -268,7 +270,7 @@ def _metadata_model_id(metadata: dict[str, Any]) -> str | None:
 
 
 def _user_owns_thread(metadata: dict[str, Any], login: str, email: str | None) -> bool:
-    if _thread_source(metadata) not in _SURFACED_SOURCES:
+    if _thread_source(metadata) not in _READABLE_SOURCES:
         return False
     if _thread_owner_login(metadata) == login:
         return True
@@ -302,7 +304,7 @@ def _thread_is_readable(metadata: dict[str, Any]) -> bool:
     org member. This lets teammates open "Open in Web" links shared in Slack
     threads with read-only access.
     """
-    return _thread_source(metadata) in _SURFACED_SOURCES
+    return _thread_source(metadata) in _READABLE_SOURCES
 
 
 def _assert_thread_readable(metadata: dict[str, Any]) -> None:
@@ -422,6 +424,9 @@ def _thread_summary(
         "traceUrl": trace_url,
         "sandboxId": sandbox_id,
     }
+    product_project_id = metadata.get("product_project_id")
+    if isinstance(product_project_id, str) and product_project_id:
+        summary["productProjectId"] = product_project_id
     if isinstance(pr_number, int) and isinstance(pr_url, str):
         summary["pr"] = {
             "number": pr_number,
@@ -567,6 +572,8 @@ def _metadata_matches_filters(
     query: str | None,
 ) -> bool:
     """Metadata-only filters that don't require fetching the latest run."""
+    if metadata.get("deleted_product_project") is True:
+        return False
     if resolved is not None and _is_thread_resolved(metadata) is not resolved:
         return False
     if source and _thread_source(metadata) != source:
@@ -693,6 +700,8 @@ async def _collect_thread_candidates(
                 break
             for thread in batch:
                 metadata = _thread_metadata(thread)
+                if source is None and _thread_source(metadata) not in _SURFACED_SOURCES:
+                    continue
                 if not include_all and not _user_owns_thread(metadata, login, email):
                     continue
                 if not _metadata_matches_filters(
@@ -762,6 +771,8 @@ async def list_dashboard_threads_sidebar(
                 break
             for thread in batch:
                 metadata = _thread_metadata(thread)
+                if metadata.get("deleted_product_project") is True:
+                    continue
                 if not include_all and not _user_owns_thread(metadata, login, email):
                     continue
                 thread_id = _thread_id(thread)
@@ -933,13 +944,15 @@ async def get_dashboard_thread(
         )
         thread = {**thread, "metadata": metadata}
 
-    return _thread_summary(
+    summary = _thread_summary(
         thread,
         latest_run_status=latest_run_status,
         latest_run_id=latest_run_id,
         owner_login=login,
         owner_email=email,
     )
+    summary["queuedMessages"] = await list_queued_messages_for_thread(thread_id)
+    return summary
 
 
 def _resolve_repo_config(repo: str | None) -> dict[str, str]:
@@ -1447,6 +1460,18 @@ async def delete_dashboard_thread(thread_id: str, login: str, *, email: str | No
             await client.runs.cancel(thread_id, run_id, wait=False)
         except Exception:
             logger.debug("Could not cancel run %s for thread %s", run_id, thread_id, exc_info=True)
+
+    product_project_id = metadata.get("product_project_id")
+    if isinstance(product_project_id, str) and product_project_id:
+        try:
+            await delete_product_thread(product_project_id, thread_id)
+        except Exception:
+            logger.debug(
+                "Could not delete product thread index %s for project %s",
+                thread_id,
+                product_project_id,
+                exc_info=True,
+            )
 
     await client.threads.delete(thread_id)
 
