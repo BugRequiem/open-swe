@@ -18,6 +18,14 @@ _TOOL_MODULES = {
     "list_review_findings": ".list_review_findings",
     "open_pull_request": ".open_pull_request",
     "publish_review": ".publish_review",
+    "dispatch_engineering_task_tool": ".product_project",
+    "dispatch_feature_design_task_tool": ".product_project",
+    "get_product_document_tool": ".product_project",
+    "get_product_project_context_tool": ".product_project",
+    "get_product_project_tool": ".product_project",
+    "read_product_upload_tool": ".product_project",
+    "record_product_pr_status_tool": ".product_project",
+    "search_product_documents_tool": ".product_project",
     "read_repo_file": ".read_repo_file",
     "report_platform_issue": ".report_platform_issue",
     "request_pr_review": ".request_pr_review",
@@ -26,11 +34,17 @@ _TOOL_MODULES = {
     "save_plan": ".save_plan",
     "schedule_thread_wakeup": ".schedule_thread_wakeup",
     "search_repo_code": ".search_repo_code",
+    "list_product_features_tool": ".product_project",
+    "record_product_approval_tool": ".product_project",
     "slack_add_reaction": ".slack_add_reaction",
     "slack_read_thread_messages": ".slack_read_thread_messages",
     "slack_start_new_thread": ".slack_start_new_thread",
     "slack_thread_reply": ".slack_thread_reply",
     "update_finding": ".update_finding",
+    "save_product_document_tool": ".product_project",
+    "request_product_approval_tool": ".product_project",
+    "upsert_product_feature_tool": ".product_project",
+    "upsert_product_project_tool": ".product_project",
     "web_search": ".web_search",
 }
 
@@ -50,6 +64,14 @@ __all__ = [
     "list_review_findings",
     "open_pull_request",
     "publish_review",
+    "dispatch_engineering_task_tool",
+    "dispatch_feature_design_task_tool",
+    "get_product_document_tool",
+    "get_product_project_context_tool",
+    "get_product_project_tool",
+    "read_product_upload_tool",
+    "record_product_pr_status_tool",
+    "search_product_documents_tool",
     "read_repo_file",
     "report_platform_issue",
     "request_pr_review",
@@ -58,11 +80,17 @@ __all__ = [
     "save_plan",
     "schedule_thread_wakeup",
     "search_repo_code",
+    "list_product_features_tool",
+    "record_product_approval_tool",
     "slack_add_reaction",
     "slack_read_thread_messages",
     "slack_start_new_thread",
     "slack_thread_reply",
     "update_finding",
+    "save_product_document_tool",
+    "request_product_approval_tool",
+    "upsert_product_feature_tool",
+    "upsert_product_project_tool",
     "web_search",
 ]
 
@@ -81,6 +109,22 @@ if TYPE_CHECKING:
     from .list_findings import list_findings
     from .list_review_findings import list_review_findings
     from .open_pull_request import open_pull_request
+    from .product_project import (
+        dispatch_engineering_task_tool,
+        dispatch_feature_design_task_tool,
+        get_product_document_tool,
+        get_product_project_context_tool,
+        get_product_project_tool,
+        list_product_features_tool,
+        read_product_upload_tool,
+        record_product_approval_tool,
+        record_product_pr_status_tool,
+        request_product_approval_tool,
+        save_product_document_tool,
+        search_product_documents_tool,
+        upsert_product_feature_tool,
+        upsert_product_project_tool,
+    )
     from .publish_review import publish_review
     from .read_repo_file import read_repo_file
     from .reply_to_finding_thread import reply_to_finding_thread

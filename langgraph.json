@@ -7,6 +7,7 @@
     "reviewer": "agent.graphs.reviewer:traced_reviewer_agent",
     "analyzer": "agent.graphs.analyzer:traced_analyzer",
     "chat": "agent.graphs.chat:traced_chat_agent",
+    "product": "agent.graphs.product:traced_product_agent",
     "scheduler": "agent.graphs.scheduler:get_scheduler"
   },
   "dependencies": [
