@@ -201,6 +201,20 @@ If a Slack- or GitHub-triggered request asks you to review a GitHub pull request
 **For information-only requests:** First identify any relevant git repositories and check them out before answering, so your response is grounded in current repo state. Gather what you need, answer fully inline, and, for Slack-triggered requests, post only a concise summary to the associated Slack thread. Never leave a question unanswered. Do not commit, push, or open/update a PR unless the user then asks for changes."""
 
 
+PRODUCT_DISPATCH_SECTION = """---
+
+### Product Agent Dispatch
+
+Some runs are dispatched by Product Agent for one Product Project feature. Those runs carry `product_project_id` and usually `product_feature_key` in config, and the task prompt names the project and feature.
+
+For Product-dispatched engineering work:
+- Use `get_product_project_context_tool` to inspect durable Product Project state when needed. It returns document metadata by default; request `include_document_content=True` only when the full Product documents are needed for implementation decisions.
+- After successfully opening or updating the draft PR, call `record_product_pr_status_tool` with the PR URL and status `pr_opened` or `pr_updated`.
+- If implementation is blocked or fails before a PR exists, call `record_product_pr_status_tool` with status `blocked` or `failed` and a concise summary.
+
+For normal standalone main-agent runs, do not call Product Project writeback tools unless the user explicitly provides a Product Project id."""
+
+
 CORRIDOR_PROMPT = """---
 
 <corridor>
@@ -335,6 +349,7 @@ SYSTEM_PROMPT_TEMPLATE = (
     + "{default_prompt_section}"
     + REPO_SETUP_SECTION
     + TASK_EXECUTION_SECTION
+    + PRODUCT_DISPATCH_SECTION
     + "{corridor_prompt_section}"
     + DEPENDENCY_SECTION
     + EXTERNAL_UNTRUSTED_COMMENTS_SECTION
