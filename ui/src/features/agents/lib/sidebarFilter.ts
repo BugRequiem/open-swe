@@ -66,6 +66,7 @@ export const SOURCE_FILTER_OPTIONS: Array<{
   { value: "slack", label: "Slack" },
   { value: "linear", label: "Linear" },
   { value: "schedule", label: "Schedule" },
+  { value: "product", label: "Product" },
 ]
 
 export const PR_FILTER_OPTIONS: Array<{ value: PrFilter; label: string }> = [

@@ -25,7 +25,8 @@ function AgentsLayout() {
     threadId &&
     threadId !== "automations" &&
     threadId !== "threads" &&
-    threadId !== "reviews"
+    threadId !== "reviews" &&
+    threadId !== "product"
       ? threadId
       : undefined
 

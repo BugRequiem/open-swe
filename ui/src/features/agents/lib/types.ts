@@ -25,6 +25,7 @@ export type AgentSource =
   | "slack"
   | "linear"
   | "schedule"
+  | "product"
 
 export interface TodoItem {
   content: string
@@ -224,6 +225,7 @@ export interface AgentThread {
   planMode?: boolean
   planStatus?: string | null
   source?: AgentSource
+  productProjectId?: string | null
   status: AgentStatus
   viewed: boolean
   viewedAt?: number | null

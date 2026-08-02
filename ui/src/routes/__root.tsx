@@ -19,6 +19,7 @@ export const Route = createRootRoute({
   head: () => ({
     meta: [
       { charSet: "utf-8" },
+      { name: "google", content: "notranslate" },
       {
         name: "viewport",
         content: "width=device-width, initial-scale=1, maximum-scale=1",
@@ -47,12 +48,12 @@ export const Route = createRootRoute({
 function RootDocument({ children }: { children: React.ReactNode }) {
   const [queryClient] = useState(() => makeQueryClient())
   return (
-    <html lang="en" suppressHydrationWarning>
+    <html lang="en" translate="no" className="notranslate" suppressHydrationWarning>
       <head>
         <script dangerouslySetInnerHTML={{ __html: themeInitScript }} />
         <HeadContent />
       </head>
-      <body>
+      <body translate="no" className="notranslate">
         <QueryClientProvider client={queryClient}>
           {children ?? <Outlet />}
           {import.meta.env.VITE_DEVTOOLS !== "false" && (

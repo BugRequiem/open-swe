@@ -62,6 +62,7 @@ const SOURCE_META: Record<AgentSource, { icon: SourceIcon; label: string }> = {
   slack: { icon: IoLogoSlack, label: "Triggered from Slack" },
   linear: { icon: SiLinear, label: "Triggered from Linear" },
   schedule: { icon: CalendarBlankIcon, label: "Triggered from a schedule" },
+  product: { icon: TreeStructureIcon, label: "Product Agent conversation" },
 }
 
 type PrState = NonNullable<AgentThread["pr"]>["state"]
@@ -99,6 +100,7 @@ interface AgentsSidebarProps {
 }
 
 const NAV = [
+  { to: "/agents", label: "Engineering", icon: PlusIcon },
   { to: "/agents/automations", label: "Automations", icon: LightningIcon },
   { to: "/my-settings", label: "Dashboard", icon: ChartLineUpIcon },
   { to: "/agents/reviews", label: "Reviews", icon: GitPullRequestIcon },
@@ -122,10 +124,16 @@ export function AgentsSidebar({
   const facets = availableFacets(visibleThreads)
   const filteredActive = filterThreads(activeThreads, prefs.filters)
   const filteredResolved = filterThreads(resolvedThreads, prefs.filters)
-  const sections = groupThreadsByMode(filteredActive, prefs.group)
+  const engineeringActive = filteredActive.filter((thread) => thread.source !== "product")
+  const productActive = filteredActive.filter((thread) => thread.source === "product")
+  const engineeringResolved = filteredResolved.filter((thread) => thread.source !== "product")
+  const productResolved = filteredResolved.filter((thread) => thread.source === "product")
+  const engineeringSections = groupThreadsByMode(engineeringActive, prefs.group)
+  const productSections = groupThreadsByMode(productActive, prefs.group)
   const showResolved = prefs.filters.includeResolved
   const isEmpty =
-    sections.length === 0 &&
+    engineeringSections.length === 0 &&
+    productSections.length === 0 &&
     (!showResolved || filteredResolved.length === 0) &&
     hasActiveFilters(prefs.filters)
 
@@ -147,12 +155,12 @@ export function AgentsSidebar({
 
       <div className="px-2 pb-1">
         <Link
-          to="/agents"
+          to="/agents/product"
           onClick={layout.closeOnMobile}
           className="flex w-full items-center gap-2.5 rounded-md px-2.5 py-1.5 text-xs font-medium text-[var(--ui-text)] transition-colors hover:bg-[var(--ui-sidebar-hover)]"
         >
-          <PlusIcon className="size-4" />
-          New Agent
+          <TreeStructureIcon className="size-4" />
+          Product
         </Link>
       </div>
 
@@ -165,6 +173,7 @@ export function AgentsSidebar({
               to={item.to}
               onClick={layout.closeOnMobile}
               className="flex items-center gap-2.5 rounded-md px-2.5 py-1.5 text-xs text-[var(--ui-text-muted)] transition-colors hover:bg-[var(--ui-sidebar-hover)] hover:text-[var(--ui-text)]"
+              activeOptions={item.to === "/agents" ? { exact: true } : undefined}
               activeProps={{
                 className:
                   "bg-[var(--ui-sidebar-hover)] !text-[var(--ui-text)] font-medium",
@@ -178,35 +187,42 @@ export function AgentsSidebar({
       </nav>
 
       <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-2">
-        {prefs.group === "none"
-          ? sections[0]?.threads.map((thread) => (
-              <ThreadRow
-                key={thread.id}
-                thread={thread}
-                isActive={thread.id === activeThreadId}
-                onNavigate={layout.closeOnMobile}
-                compact={prefs.compact}
-              />
-            ))
-          : sections.map((section) => (
-              <ThreadGroup
-                key={`${prefs.group}:${section.key}`}
-                label={section.label}
-                threads={section.threads}
-                activeThreadId={activeThreadId}
-                onNavigate={layout.closeOnMobile}
-                defaultCollapsed={section.defaultCollapsed}
-                compact={prefs.compact}
-              />
-            ))}
+        <AgentKindGroup
+          label="Engineering Agent"
+          sections={engineeringSections}
+          groupMode={prefs.group}
+          activeThreadId={activeThreadId}
+          onNavigate={layout.closeOnMobile}
+          compact={prefs.compact}
+        />
+        <AgentKindGroup
+          label="Product Agent"
+          sections={productSections}
+          groupMode={prefs.group}
+          activeThreadId={activeThreadId}
+          onNavigate={layout.closeOnMobile}
+          compact={prefs.compact}
+          defaultCollapsed={engineeringSections.length > 0}
+        />
         {showResolved && (
-          <ResolvedThreadGroup
-            threads={filteredResolved}
-            hasMore={resolvedHasMore}
-            activeThreadId={activeThreadId}
-            onNavigate={layout.closeOnMobile}
-            compact={prefs.compact}
-          />
+          <>
+            <ResolvedThreadGroup
+              label="Resolved Engineering"
+              threads={engineeringResolved}
+              hasMore={resolvedHasMore}
+              activeThreadId={activeThreadId}
+              onNavigate={layout.closeOnMobile}
+              compact={prefs.compact}
+            />
+            <ResolvedThreadGroup
+              label="Resolved Product"
+              threads={productResolved}
+              hasMore={false}
+              activeThreadId={activeThreadId}
+              onNavigate={layout.closeOnMobile}
+              compact={prefs.compact}
+            />
+          </>
         )}
         {isEmpty && (
           <p className="px-2.5 py-6 text-center text-xs text-[var(--ui-text-dim)]">
@@ -278,13 +294,76 @@ function ThreadGroup({
   )
 }
 
+function AgentKindGroup({
+  label,
+  sections,
+  groupMode,
+  activeThreadId,
+  onNavigate,
+  compact = false,
+  defaultCollapsed = false,
+}: {
+  label: string
+  sections: ReturnType<typeof groupThreadsByMode>
+  groupMode: ReturnType<typeof useSidebarPrefs>["prefs"]["group"]
+  activeThreadId?: string
+  onNavigate?: () => void
+  compact?: boolean
+  defaultCollapsed?: boolean
+}) {
+  const [collapsed, setCollapsed] = useState(defaultCollapsed)
+  const count = sections.reduce((sum, section) => sum + section.threads.length, 0)
+  if (count === 0) return null
+
+  const ToggleIcon = collapsed ? CaretRightIcon : CaretDownIcon
+
+  return (
+    <div className={compact ? "mb-2" : "mb-3"}>
+      <button
+        type="button"
+        onClick={() => setCollapsed((value) => !value)}
+        className="flex w-full items-center gap-1 px-2 py-1 text-left text-[10px] font-semibold tracking-wide text-[var(--ui-text-muted)] uppercase transition-colors hover:text-[var(--ui-text)]"
+        aria-expanded={!collapsed}
+      >
+        <ToggleIcon className="size-3" />
+        <span className="min-w-0 flex-1 truncate">{label}</span>
+        <span>{count}</span>
+      </button>
+      {!collapsed &&
+        (groupMode === "none"
+          ? sections[0]?.threads.map((thread) => (
+              <ThreadRow
+                key={thread.id}
+                thread={thread}
+                isActive={thread.id === activeThreadId}
+                onNavigate={onNavigate}
+                compact={compact}
+              />
+            ))
+          : sections.map((section) => (
+              <ThreadGroup
+                key={`${label}:${section.key}`}
+                label={section.label}
+                threads={section.threads}
+                activeThreadId={activeThreadId}
+                onNavigate={onNavigate}
+                defaultCollapsed={section.defaultCollapsed}
+                compact={compact}
+              />
+            )))}
+    </div>
+  )
+}
+
 function ResolvedThreadGroup({
+  label = "Resolved",
   threads,
   hasMore,
   activeThreadId,
   onNavigate,
   compact = false,
 }: {
+  label?: string
   threads: Array<AgentThread>
   hasMore: boolean
   activeThreadId?: string
@@ -306,7 +385,7 @@ function ResolvedThreadGroup({
         aria-expanded={!collapsed}
       >
         <ToggleIcon className="size-3" />
-        <span className="min-w-0 flex-1 truncate">Resolved</span>
+        <span className="min-w-0 flex-1 truncate">{label}</span>
         <span>
           {threads.length}
           {hasMore ? "+" : ""}
@@ -391,6 +470,10 @@ function ThreadRow({
   const prMeta = thread.pr ? PR_STATE_META[thread.pr.state] : null
   const PrIcon = prMeta?.icon
   const showFinishedIndicator = thread.status === "finished" && !thread.viewed
+  const productProjectId =
+    thread.source === "product" && thread.productProjectId
+      ? thread.productProjectId
+      : null
 
   const openTrace = () => {
     if (!thread.traceUrl) return
@@ -406,8 +489,12 @@ function ThreadRow({
     <>
       <div className={cn("group relative mb-0.5", isDeleting && "opacity-50")}>
         <Link
-          to="/agents/$threadId"
-          params={{ threadId: thread.id }}
+          to={productProjectId ? "/agents/product/$projectId" : "/agents/$threadId"}
+          params={
+            productProjectId
+              ? { projectId: productProjectId }
+              : { threadId: thread.id }
+          }
           onClick={onNavigate}
           className={cn(
             "flex items-center gap-2 rounded-lg px-2.5 transition-colors group-hover:pr-8 [@media(hover:none)]:pr-8",

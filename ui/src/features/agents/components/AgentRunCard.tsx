@@ -5,6 +5,7 @@ import {
   CheckCircleIcon,
   GitBranchIcon,
   GitPullRequestIcon,
+  TreeStructureIcon,
 } from "@phosphor-icons/react"
 import { IoLogoGithub, IoLogoSlack } from "react-icons/io5"
 import { SiLinear } from "react-icons/si"
@@ -21,6 +22,7 @@ const SOURCE_META: Record<AgentSource, { icon: SourceIcon; label: string }> = {
   slack: { icon: IoLogoSlack, label: "Slack" },
   linear: { icon: SiLinear, label: "Linear" },
   schedule: { icon: CalendarBlankIcon, label: "Schedule" },
+  product: { icon: TreeStructureIcon, label: "Product" },
 }
 
 interface AgentRunCardProps {
@@ -32,11 +34,19 @@ export function AgentRunCard({ thread }: AgentRunCardProps) {
   const hasPr = Boolean(thread.pr)
   const source = thread.source ? SOURCE_META[thread.source] : null
   const SourceIcon = source?.icon
+  const productProjectId =
+    thread.source === "product" && thread.productProjectId
+      ? thread.productProjectId
+      : null
 
   return (
     <Link
-      to="/agents/$threadId"
-      params={{ threadId: thread.id }}
+      to={productProjectId ? "/agents/product/$projectId" : "/agents/$threadId"}
+      params={
+        productProjectId
+          ? { projectId: productProjectId }
+          : { threadId: thread.id }
+      }
       className="group flex items-center gap-4 rounded-xl border border-[var(--ui-border)] bg-[var(--ui-surface)] px-4 py-3 transition-colors hover:border-[var(--ui-accent)]/30 hover:bg-[var(--ui-panel)]"
     >
       <div className="flex size-[72px] shrink-0 flex-col items-center justify-center rounded-lg border border-[var(--ui-border)] bg-[var(--ui-panel-2)] text-center">
