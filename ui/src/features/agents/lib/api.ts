@@ -3,6 +3,7 @@ import type {
   AgentThread,
   ImageChunk,
   Message,
+  QueuedThreadMessage,
   WorkflowPushApprovalsResponse,
 } from "./types"
 
@@ -97,6 +98,160 @@ export interface SidebarThreadsGroup {
 export interface SidebarThreads {
   active: SidebarThreadsGroup
   resolved: SidebarThreadsGroup
+}
+
+export interface ProductApproval {
+  status?: "pending" | "approved" | "rejected" | string
+  summary?: string | null
+  requestedAt?: string | null
+  requested_at?: string | null
+  decidedAt?: string | null
+  decided_at?: string | null
+  decidedBy?: string | null
+  decided_by?: string | null
+  notes?: string | null
+  [key: string]: unknown
+}
+
+export interface ProductProjectSummary {
+  projectId: string
+  title: string
+  repo: string | null
+  status: string | null
+  currentPhase: string | null
+  lastThreadId: string | null
+  createdAt: string | null
+  updatedAt: string | null
+  approvals: Record<string, ProductApproval>
+}
+
+export interface ProductProjectRecord {
+  project_id: string
+  title: string
+  owner_login?: string
+  repo?: { owner: string; name: string } | null
+  status?: string | null
+  current_phase?: string | null
+  last_thread_id?: string | null
+  created_at?: string | null
+  updated_at?: string | null
+  approvals?: Record<string, ProductApproval>
+  [key: string]: unknown
+}
+
+export interface ProductDocument {
+  project_id: string
+  document_key?: string
+  doc_key?: string
+  title?: string
+  content: string
+  version?: number
+  current_version?: number
+  updated_at?: string | null
+  updated_by?: string | null
+  metadata?: Record<string, unknown>
+}
+
+export interface ProductUploadedDocument {
+  project_id: string
+  upload_id: string
+  file_name: string
+  mime_type?: string | null
+  size?: number | null
+  content?: string
+  summary?: string | null
+  content_type?: string | null
+  parse_status?: string | null
+  parse_error?: string | null
+  uploaded_by?: string | null
+  created_at?: string | null
+  updated_at?: string | null
+}
+
+export interface ProductAgentThread {
+  project_id: string
+  thread_id: string
+  role?: string | null
+  title?: string | null
+  created_at?: string | null
+  updated_at?: string | null
+  queuedMessages?: Array<QueuedThreadMessage>
+}
+
+export interface ProductFeature {
+  project_id: string
+  feature_id?: string
+  feature_key?: string
+  title: string
+  status?: string | null
+  module?: string | null
+  summary?: string | null
+  description?: string | null
+  depends_on?: Array<string>
+  thread_id?: string | null
+  engineering_thread_id?: string | null
+  pr_url?: string | null
+  design_document_key?: string | null
+  design_doc_key?: string | null
+  updated_at?: string | null
+  [key: string]: unknown
+}
+
+export interface ProductEngineeringTask {
+  project_id: string
+  task_id: string
+  feature_id?: string
+  feature_key?: string
+  title?: string
+  status?: string | null
+  thread_id?: string | null
+  run_id?: string | null
+  prompt?: string | null
+  pr_url?: string | null
+  created_at?: string | null
+  updated_at?: string | null
+  [key: string]: unknown
+}
+
+export interface ProductProjectDetail extends ProductProjectSummary {
+  project: ProductProjectRecord
+  documents: Array<ProductDocument>
+  uploadedDocuments: Array<ProductUploadedDocument>
+  productThreads: Array<ProductAgentThread>
+  features: Array<ProductFeature>
+  engineeringTasks: Array<ProductEngineeringTask>
+  threadId?: string
+  runId?: string | null
+}
+
+export interface ProductProjectCreateRequest {
+  title: string
+  prompt?: string | null
+  repo?: string | null
+}
+
+export interface ProductProjectMessageRequest {
+  content: string
+  thread_id?: string | null
+}
+
+export interface ProductProjectThreadCreateRequest {
+  title?: string | null
+}
+
+export interface ProductUploadRequest {
+  file_name: string
+  content?: string | null
+  data_base64?: string | null
+  mime_type?: string | null
+  size?: number | null
+}
+
+export interface ProductApprovalDecisionRequest {
+  approved: boolean
+  notes?: string | null
+  continue_run?: boolean
+  thread_id?: string | null
 }
 
 const API_BASE = (import.meta.env.VITE_DASHBOARD_API_BASE_URL ?? "").replace(
@@ -236,6 +391,68 @@ export const agentsApi = {
     agentsRequest<void>(`/schedules/${encodeURIComponent(scheduleId)}`, {
       method: "DELETE",
     }),
+  listProductProjects: () =>
+    agentsRequest<Array<ProductProjectSummary>>("/product-projects"),
+  createProductProject: (body: ProductProjectCreateRequest) =>
+    agentsRequest<ProductProjectDetail>("/product-projects", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  getProductProject: (projectId: string) =>
+    agentsRequest<ProductProjectDetail>(
+      `/product-projects/${encodeURIComponent(projectId)}`
+    ),
+  sendProductProjectMessage: (
+    projectId: string,
+    body: ProductProjectMessageRequest
+  ) =>
+    agentsRequest<ProductProjectDetail>(
+      `/product-projects/${encodeURIComponent(projectId)}/messages`,
+      {
+        method: "POST",
+        body: JSON.stringify(body),
+      }
+    ),
+  createProductThread: (
+    projectId: string,
+    body: ProductProjectThreadCreateRequest = {}
+  ) =>
+    agentsRequest<ProductProjectDetail>(
+      `/product-projects/${encodeURIComponent(projectId)}/threads`,
+      {
+        method: "POST",
+        body: JSON.stringify(body),
+      }
+    ),
+  uploadProductDocument: (projectId: string, body: ProductUploadRequest) =>
+    agentsRequest<ProductProjectDetail>(
+      `/product-projects/${encodeURIComponent(projectId)}/uploads`,
+      {
+        method: "POST",
+        body: JSON.stringify(body),
+      }
+    ),
+  deleteProductUpload: (projectId: string, uploadId: string) =>
+    agentsRequest<ProductProjectDetail>(
+      `/product-projects/${encodeURIComponent(projectId)}/uploads/${encodeURIComponent(uploadId)}`,
+      { method: "DELETE" }
+    ),
+  deleteProductProject: (projectId: string) =>
+    agentsRequest<void>(`/product-projects/${encodeURIComponent(projectId)}`, {
+      method: "DELETE",
+    }),
+  decideProductApproval: (
+    projectId: string,
+    approvalKey: string,
+    body: ProductApprovalDecisionRequest
+  ) =>
+    agentsRequest<ProductProjectDetail>(
+      `/product-projects/${encodeURIComponent(projectId)}/approvals/${encodeURIComponent(approvalKey)}`,
+      {
+        method: "POST",
+        body: JSON.stringify(body),
+      }
+    ),
   getThread: (threadId: string, options?: { markViewed?: boolean }) =>
     agentsRequest<AgentThread>(
       `/threads/${encodeURIComponent(threadId)}${

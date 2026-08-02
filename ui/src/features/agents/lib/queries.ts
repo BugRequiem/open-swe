@@ -5,6 +5,11 @@ import { useEffect } from "react"
 import { agentsApi } from "./api"
 import type { QueryClient } from "@tanstack/react-query"
 import type {
+  ProductApprovalDecisionRequest,
+  ProductProjectCreateRequest,
+  ProductProjectMessageRequest,
+  ProductProjectThreadCreateRequest,
+  ProductUploadRequest,
   ScheduleUpdateRequest,
   SidebarThreads,
   ThreadsPageParams,
@@ -53,6 +58,11 @@ export function seedAgentThreadLists(
 
 export const agentScheduleKeys = {
   all: ["agent-schedules"] as const,
+}
+
+export const productProjectKeys = {
+  all: ["product-projects"] as const,
+  detail: (projectId: string) => ["product-projects", projectId] as const,
 }
 
 // Sidebar lists and detail reads return the same per-thread summary, so warming
@@ -209,6 +219,147 @@ export function useDeleteAgentSchedule() {
   })
 }
 
+export function useProductProjects() {
+  return useQuery({
+    queryKey: productProjectKeys.all,
+    queryFn: () => agentsApi.listProductProjects(),
+  })
+}
+
+export function useProductProject(projectId: string) {
+  return useQuery({
+    queryKey: productProjectKeys.detail(projectId),
+    queryFn: () => agentsApi.getProductProject(projectId),
+    refetchInterval: (query) => {
+      const hasPendingApproval = Object.values(
+        query.state.data?.approvals ?? {}
+      ).some((approval) => approval.status === "pending")
+      return hasPendingApproval ? 3000 : false
+    },
+  })
+}
+
+export function useCreateProductProject() {
+  const queryClient = useQueryClient()
+
+  return useMutation({
+    mutationFn: (body: ProductProjectCreateRequest) =>
+      agentsApi.createProductProject(body),
+    onSuccess: (project) => {
+      queryClient.setQueryData(
+        productProjectKeys.detail(project.projectId),
+        project
+      )
+      void queryClient.invalidateQueries({ queryKey: productProjectKeys.all })
+      invalidateAgentThreadLists(queryClient)
+    },
+  })
+}
+
+export function useSendProductProjectMessage(projectId: string) {
+  const queryClient = useQueryClient()
+
+  return useMutation({
+    mutationFn: (body: ProductProjectMessageRequest) =>
+      agentsApi.sendProductProjectMessage(projectId, body),
+    onSuccess: (project) => {
+      queryClient.setQueryData(
+        productProjectKeys.detail(project.projectId),
+        project
+      )
+      void queryClient.invalidateQueries({ queryKey: productProjectKeys.all })
+      invalidateAgentThreadLists(queryClient)
+    },
+  })
+}
+
+export function useCreateProductThread(projectId: string) {
+  const queryClient = useQueryClient()
+
+  return useMutation({
+    mutationFn: (body: ProductProjectThreadCreateRequest = {}) =>
+      agentsApi.createProductThread(projectId, body),
+    onSuccess: (project) => {
+      queryClient.setQueryData(
+        productProjectKeys.detail(project.projectId),
+        project
+      )
+      void queryClient.invalidateQueries({ queryKey: productProjectKeys.all })
+      invalidateAgentThreadLists(queryClient)
+    },
+  })
+}
+
+export function useUploadProductDocument(projectId: string) {
+  const queryClient = useQueryClient()
+
+  return useMutation({
+    mutationFn: (body: ProductUploadRequest) =>
+      agentsApi.uploadProductDocument(projectId, body),
+    onSuccess: (project) => {
+      queryClient.setQueryData(
+        productProjectKeys.detail(project.projectId),
+        project
+      )
+      void queryClient.invalidateQueries({ queryKey: productProjectKeys.all })
+    },
+  })
+}
+
+export function useDeleteProductUpload(projectId: string) {
+  const queryClient = useQueryClient()
+
+  return useMutation({
+    mutationFn: (uploadId: string) => agentsApi.deleteProductUpload(projectId, uploadId),
+    onSuccess: (project) => {
+      queryClient.setQueryData(
+        productProjectKeys.detail(project.projectId),
+        project
+      )
+      void queryClient.invalidateQueries({ queryKey: productProjectKeys.all })
+    },
+  })
+}
+
+export function useProductApprovalDecision(projectId: string) {
+  const queryClient = useQueryClient()
+
+  return useMutation({
+    mutationFn: (vars: {
+      approvalKey: string
+      body: ProductApprovalDecisionRequest
+    }) =>
+      agentsApi.decideProductApproval(
+        projectId,
+        vars.approvalKey,
+        vars.body
+      ),
+    onSuccess: (project) => {
+      queryClient.setQueryData(
+        productProjectKeys.detail(project.projectId),
+        project
+      )
+      void queryClient.invalidateQueries({ queryKey: productProjectKeys.all })
+    },
+  })
+}
+
+export function useDeleteProductProject() {
+  const queryClient = useQueryClient()
+  const navigate = useNavigate()
+
+  return useMutation({
+    mutationFn: (projectId: string) => agentsApi.deleteProductProject(projectId),
+    onSuccess: (_, projectId) => {
+      queryClient.removeQueries({ queryKey: productProjectKeys.detail(projectId) })
+      void queryClient.invalidateQueries({ queryKey: productProjectKeys.all })
+      if (window.location.pathname.includes(`/agents/product/${projectId}`)) {
+        navigate({ to: "/agents/product" })
+      }
+    },
+  })
+}
+
 export interface CreateAgentThreadVariables {
   prompt: string
   images?: Array<ImageChunk>
@@ -305,6 +456,7 @@ export function useDeleteAgentThread() {
     onSuccess: (_, threadId) => {
       queryClient.removeQueries({ queryKey: agentThreadKeys.detail(threadId) })
       invalidateAgentThreadLists(queryClient)
+      void queryClient.invalidateQueries({ queryKey: productProjectKeys.all })
       const path = window.location.pathname
       if (path.includes(`/agents/${threadId}`)) {
         navigate({ to: "/agents" })
